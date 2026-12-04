@@ -8,6 +8,8 @@ from typing import Any
 
 import pandas as pd
 
+from core.config import PLAN_YEARS
+from core.periods import parse_period, period_number, quarter_key
 from core.text_utils import names_match, normalize_name
 
 
@@ -89,28 +91,22 @@ def is_empty(value):
     return text in ["", "nan", "none", "н.д.", "нд", "-", "—"]
 
 
+
 def parse_number(value):
-    text = raw_value(value)
-    if is_empty(text):
+    """Read a single numeric value, including Ukrainian decimal notation."""
+    if isinstance(value, bool):
         return None
-    text = text.replace("\u00a0", " ").replace("%", "").replace(",", ".")
-    text = re.sub(r"[^0-9.\-]", "", text)
-    if text in ["", ".", "-", "-."]:
+    text = re.sub(r"\s+", "", raw_value(value)).replace("−", "-")
+    if not re.fullmatch(r"[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)%?", text):
         return None
-    try:
-        return float(text)
-    except ValueError:
+    number = float(text.removesuffix("%").replace(",", "."))
+    if not math.isfinite(number):
         return None
+    return number / 100 if text.endswith("%") else number
 
 
 def is_yes_no_unit(unit):
-    text = raw_value(unit).lower()
-    return "так/ні" in text or ("так" in text and "ні" in text)
-
-
-def is_positive_yes(value):
-    text = raw_value(value).lower()
-    return text in ["так", "yes", "y", "true", "1", "виконано"] or text.startswith("так")
+    return re.sub(r"\s+", "", raw_value(unit).casefold()) == "так/ні"
 
 
 def code_sort_key(value):
@@ -145,10 +141,7 @@ MIO_PERIODS = [
 ]
 
 
-def _quarter_key(value):
-    """ЄДИНА реалізація — core.periods.quarter_key (правка К8)."""
-    from core.periods import quarter_key
-    return quarter_key(value)
+
 
 
 def normalize_period_status(value):
@@ -171,72 +164,120 @@ def normalize_period_status(value):
     return canonical.get(t, "")
 
 
-def _plan_is_x(plan):
-    return raw_value(plan).strip().lower() == "х"
+
+_NO_VALUE = {"", "х", "x", "н.д.", "н.д"}
+_NO_YEAR = "Немає оцінки"
+_OVERDUE = "Прострочено - продовжується виконання"
 
 
 def mio_fact_plan_ratio(unit, s1, s2, s3, year_fact, plan):
-    """
-    Точна копія формули Q8 (Співвідношення Факту і Плану, %):
-
-    =ЕСЛИОШИБКА(ЕСЛИ(ИЛИ(I8=$AR$5;K8=$AR$5;M8=$AR$5);"в/а";
-       ЕСЛИ(ИЛИ(P8="х";N8="");"х";
-          ЕСЛИ($G8="так/ні";ЕСЛИ(И(N8=P8;P8="так");100;0); N8/P8*100)));"х")
-
-    Повертає число (%) або рядок "в/а" / "х".
-    """
-    try:
-        if s1 == ST_OBSOLETE or s2 == ST_OBSOLETE or s3 == ST_OBSOLETE:
-            return "в/а"
-        if _plan_is_x(plan) or is_empty(year_fact):
-            return "х"
-        if is_yes_no_unit(unit):
-            fact_t = raw_value(year_fact).lower()
-            plan_t = raw_value(plan).lower()
-            return 100 if (fact_t == plan_t and plan_t == "так") else 0
-        fn = parse_number(year_fact)
-        pn = parse_number(plan)
-        if fn is None or pn in (None, 0):
-            return "х"            # IFERROR → "х"
-        return fn / pn * 100
-    except Exception:
+    """Annual achievement on the 0–100 scale (М_заходи column Q)."""
+    if ST_OBSOLETE in (s1, s2, s3):
+        return "в/а"
+    actual = raw_value(year_fact).casefold()
+    target = raw_value(plan).casefold()
+    if not actual:
         return "х"
+    binary = is_yes_no_unit(unit)
+    fact = parse_number(year_fact)
+    if (binary and actual not in {"так", "ні"}) or (not binary and fact is None):
+        return "Помилка: факт"
+    if target in _NO_VALUE:
+        return "х"
+    if binary:
+        if target != "так":
+            return "Помилка: план"
+        return 100.0 if actual == "так" else 0.0
+    plan_num = parse_number(plan)
+    if plan_num is None:
+        return "Помилка: план"
+    if plan_num <= 0:
+        return "Помилка: план ≤ 0"
+    return min(100.0, fact / plan_num * 100)
 
 
-def mio_year_status(unit, s1, s2, s3, year_fact, plan, ratio):
-    """
-    Точна копія формули O8 (Стан виконання за РІК):
-
-    =ЕСЛИ(ИЛИ(I8=$AR$5;K8=$AR$5;M8=$AR$5);$AR$5;
-       ЕСЛИ(ИЛИ(P8="х";N8="");$AR$4;
-          ЕСЛИ(G8="так/ні";ЕСЛИ(N8=P8;$AR$1;ЕСЛИ(N8="ні";$AR$3;$AR$4));
-             ЕСЛИ(Q8>99,99;$AR$1;ЕСЛИ(И(Q8>74,99;Q8<100);$AR$2;
-                ЕСЛИ(Q8=0;$AR$4;$AR$3))))))
-
-    `ratio` — результат mio_fact_plan_ratio() (число або "х"/"в/а").
-    """
-    if s1 == ST_OBSOLETE or s2 == ST_OBSOLETE or s3 == ST_OBSOLETE:
-        return ST_OBSOLETE
-    if _plan_is_x(plan) or is_empty(year_fact):
-        return ST_NOTYET
-    if is_yes_no_unit(unit):
-        fact_t = raw_value(year_fact).lower()
-        plan_t = raw_value(plan).lower()
-        if fact_t == plan_t:
-            return ST_DONE
-        if fact_t == "ні":
-            return ST_NOTDONE
-        return ST_NOTYET
-    q = ratio
-    if not isinstance(q, (int, float)):
-        return ST_NOTYET
-    if q > 99.99:
+def _numeric_status(score):
+    if score >= 1:
         return ST_DONE
-    if 74.99 < q < 100:
+    if score >= 0.75:
         return ST_PARTIAL
-    if q == 0:
-        return ST_NOTYET
     return ST_NOTDONE
+
+
+def _date_period(value):
+    """Accept a quarter label, a date value, or a Sheets/Excel serial date."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+        if not 20000 <= value <= 85000:
+            return None
+        stamp = pd.Timestamp("1899-12-30") + pd.Timedelta(days=value)
+        return period_number(stamp.year, stamp.quarter)
+    if isinstance(value, pd.Timestamp) or hasattr(value, "month"):
+        if pd.isna(value):
+            return None
+        return period_number(value.year, (value.month - 1) // 3 + 1)
+    parsed = parse_period(value)
+    if parsed is not None:
+        return parsed
+    text = raw_value(value)
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:[T ].*)?|\d{1,2}[./]\d{1,2}[./]\d{4}", text):
+        stamp = pd.to_datetime(text, dayfirst=not bool(re.match(r"^\d{4}-", text)), errors="coerce")
+        return None if pd.isna(stamp) else period_number(stamp.year, stamp.quarter)
+    return None
+
+
+def _start_year(value):
+    period = _date_period(value)
+    if period is not None:
+        return period // 10
+    match = re.search(r"20\d{2}", raw_value(value))
+    return int(match.group()) if match else None
+
+
+def measure_planned_in_year(measure, year):
+    start = _date_period(measure.get("measure_start_date", measure.get("start_period")))
+    end = _date_period(measure.get("measure_end_date", measure.get("end_period")))
+    return (
+        start is not None and end is not None
+        and start <= period_number(year, "IV") and end >= period_number(year, "I")
+    )
+
+
+def period_profile(start, planned_end, actual_end, year, quarter):
+    """Schedule state and delay evaluated at the explicitly selected report date."""
+    report = period_number(year, quarter)
+    start, planned_end, actual_end = map(_date_period, (start, planned_end, actual_end))
+    if start is None or planned_end is None:
+        return "", ""
+    if actual_end is not None and actual_end <= report:
+        return ST_DONE, "Без затримки" if actual_end <= planned_end else "Із затримкою"
+    if report < start:
+        return ST_NOTYET, ""
+    if report > planned_end:
+        return _OVERDUE, "Із затримкою"
+    return "Виконується", "Без затримки"
+
+
+def mio_year_status(unit, s1, s2, s3, year_fact, plan, ratio, *, start_year=None, report_year=None):
+    """Annual monitoring status (М_заходи column O)."""
+    if ratio == "в/а":
+        return ST_OBSOLETE
+    if report_year is not None:
+        if start_year is None:
+            return "Помилка: строк початку"
+        if report_year < start_year:
+            return ST_NOTYET
+    if _int_is_num(ratio):
+        return _numeric_status(ratio / 100)
+    if ratio == "х":
+        return "Немає фактичних даних" if not raw_value(year_fact) else "Неможливо оцінити"
+    return ratio
+
+
+def _submission_fact(record):
+    if record is None:
+        return ""
+    numeric = record.get("numeric_value")
+    return numeric if raw_value(numeric) else raw_value(record.get("value_text"))
 
 
 _MIO_NAME_GUARD_EXCLUDED = {"count": 0}
@@ -266,8 +307,9 @@ def _approved_monitoring_index(monitoring_df, name_map=None):
     df = df[df["approval_status"].astype(str).str.strip() == "Погоджено"].copy()
     if df.empty:
         return index
-    df["_dt"] = pd.to_datetime(df["submitted_at"], errors="coerce")
-    df = df.sort_values("_dt")
+    df["_dt"] = pd.to_datetime(df["submitted_at"], errors="coerce", utc=True, format="mixed")
+    df["_id"] = pd.to_numeric(df.get("id"), errors="coerce") if "id" in df else 0
+    df = df.sort_values(["_dt", "_id"], na_position="first", kind="stable")
     for _, rec in df.iterrows():
         # Індекс ЗАХОДІВ: подання індикаторів сюди не потрапляють
         if raw_value(rec.get("object_kind")).lower() == "indicator":
@@ -276,10 +318,10 @@ def _approved_monitoring_index(monitoring_df, name_map=None):
         if name_map is not None:
             stored_name = raw_value(rec.get("object_name"))
             current_name = name_map.get(code)
-            if stored_name and current_name is not None                     and not names_match(stored_name, current_name):
+            if stored_name and current_name is not None and not names_match(stored_name, current_name):
                 _MIO_NAME_GUARD_EXCLUDED["count"] += 1
                 continue
-        key = (code, raw_value(rec.get("year")), _quarter_key(rec.get("quarter")))
+        key = (code, raw_value(rec.get("year")), quarter_key(rec.get("quarter")))
         index[key] = rec  # пізніший запис перезаписує ранній
     return index
 
@@ -301,8 +343,9 @@ def _approved_indicator_index(monitoring_df):
     df = df[df["approval_status"].astype(str).str.strip() == "Погоджено"].copy()
     if df.empty:
         return index
-    df["_dt"] = pd.to_datetime(df["submitted_at"], errors="coerce")
-    df = df.sort_values("_dt")
+    df["_dt"] = pd.to_datetime(df["submitted_at"], errors="coerce", utc=True, format="mixed")
+    df["_id"] = pd.to_numeric(df.get("id"), errors="coerce") if "id" in df else 0
+    df = df.sort_values(["_dt", "_id"], na_position="first", kind="stable")
     for _, rec in df.iterrows():
         kind = raw_value(rec.get("object_kind")).lower()
         if kind and kind != "indicator":
@@ -310,7 +353,7 @@ def _approved_indicator_index(monitoring_df):
         key = (
             raw_value(rec.get("strat_code")),
             raw_value(rec.get("year")),
-            _quarter_key(rec.get("quarter")),
+            quarter_key(rec.get("quarter")),
         )
         ind_key = normalize_name(rec.get("indicator_name"))
         index.setdefault(key, {})[ind_key] = rec
@@ -329,7 +372,10 @@ def build_mio_measures_table(strat_df, monitoring_df, year):
     Квартальні Факт/Стан підтягуються з погоджених подань моніторингу.
     Стан за РІК і Співвідношення обчислюються формулами Excel.
     """
-    measures = strat_df[strat_df["object_type"] == "measure"].copy()
+    if strat_df is None or strat_df.empty or "object_type" not in strat_df.columns:
+        return pd.DataFrame()
+    year = int(year)
+    measures = strat_df[strat_df["object_type"] == "measure"]
     mon_index = _approved_monitoring_index(
         monitoring_df, name_map=measure_name_by_code(strat_df))
     plan_col = f"target_{year}"
@@ -346,7 +392,7 @@ def build_mio_measures_table(strat_df, monitoring_df, year):
         for label, qkey in MIO_PERIODS:
             rec = mon_index.get((code, str(year), qkey))
             if rec is not None:
-                period_fact[label] = raw_value(rec.get("numeric_value"))
+                period_fact[label] = _submission_fact(rec)
                 period_status[label] = normalize_period_status(rec.get("status"))
             else:
                 period_fact[label] = ""
@@ -359,7 +405,14 @@ def build_mio_measures_table(strat_df, monitoring_df, year):
 
         # Формули Excel: спочатку співвідношення (Q8), потім стан за рік (O8)
         ratio = mio_fact_plan_ratio(unit, s1, s2, s3, year_fact, plan)
-        year_status = mio_year_status(unit, s1, s2, s3, year_fact, plan, ratio)
+        start = m.get("measure_start_date", m.get("start_period"))
+        end = m.get("measure_end_date", m.get("end_period"))
+        actual_end = m.get("actual_completion_date")
+        schedule_status, delay = period_profile(start, end, actual_end, year, "IV")
+        start_year = _start_year(start)
+        year_status = mio_year_status(
+            unit, s1, s2, s3, year_fact, plan, ratio, start_year=start_year, report_year=year
+        )
 
         rows.append({
             "Стратегічна ціль": (raw_value(m.get("parent_goal_code")) + " "
@@ -370,6 +423,12 @@ def build_mio_measures_table(strat_df, monitoring_df, year):
             "Назва заходу": raw_value(m.get("name")),
             "Індикатор": raw_value(m.get("indicator")),
             "Од. виміру": unit.replace("\n", " ").strip(),
+            "ССП": raw_value(m.get("resp_main", m.get("department"))),
+            "Початок заходу": raw_value(start),
+            "Кінець заходу": raw_value(end),
+            "Стан за строками": schedule_status,
+            "Відхилення від строку": delay,
+            "Рік початку": start_year,
             "Факт · I кв": period_fact["I квартал"],
             "Стан · I кв": s1,
             "Факт · I пів": period_fact["I півріччя"],
@@ -408,52 +467,21 @@ def rv_period_score(status):
     return "х"
 
 
+
 def rv_year_score(ratio):
-    """
-    Бал за РІК (формула J8 аркуша «РВ (Заходи)»):
-
-    =ЕСЛИ(М_заходи!Q8="х";"х";
-       ЕСЛИ(М_заходи!Q8="в/а";"в/а";М_заходи!Q8/100))
-
-    `ratio` — Співвідношення Факту і Плану, % (Q8 з «М_заходи»).
-    Повертає число (частка 0–1+) або рядок "х" / "в/а".
-    """
-    if ratio == "х":
-        return "х"
-    if ratio == "в/а":
-        return "в/а"
-    if isinstance(ratio, (int, float)):
-        return ratio / 100.0
-    return "х"
+    """Convert a numeric year result to 0–1, preserving nonnumeric output."""
+    return min(100.0, ratio) / 100 if _int_is_num(ratio) else ratio
 
 
-def rv_final_result(year_score):
-    """
-    Кінцевий результат (формула K8 аркуша «РВ (Заходи)»):
-
-    =ЕСЛИ(J8=$AL$5;$AK$5;
-       ЕСЛИ(J8=$AL$6;$AK$6;
-          ЕСЛИ(J8>=$AL$1;$AK$1;
-             ЕСЛИ(И(J8>$AL$2;J8<$AL$1);$AK$2;$AK$4))))
-
-    $AL$5="х" · $AL$6="в/а" · $AL$1=1 · $AL$2=0.75
-    `year_score` — результат rv_year_score() (J8).
-    Повертає назву стану («Виконано» / «Частково виконано» / …).
-    """
-    if year_score == "х":                       # =$AL$5
-        return ST_NOTYET                        # $AK$5 «Не настав час»
-    if year_score == "в/а":                     # =$AL$6
-        return ST_OBSOLETE                      # $AK$6 «Втратило актуальність»
-    if isinstance(year_score, (int, float)):
-        if year_score >= 1.0:                   # >=$AL$1
-            return ST_DONE                      # $AK$1 «Виконано»
-        if 0.75 < year_score < 1.0:             # И(>$AL$2; <$AL$1)
-            return ST_PARTIAL                   # $AK$2 «Частково виконано»
-        return ST_NOTDONE                       # $AK$4 «Не виконано» (вкл. рівно 0.75)
-    return ST_NOTDONE
+def rv_final_result(year_score, *, start_year=None, report_year=None):
+    if year_score == "в/а":
+        return ST_OBSOLETE
+    if start_year is not None and report_year is not None and start_year > report_year:
+        return ST_NOTYET
+    return _numeric_status(year_score) if _int_is_num(year_score) else year_score
 
 
-def build_rv_measures_table(strat_df, monitoring_df, year):
+def build_rv_measures_table(strat_df, monitoring_df, year, *, measure_monitoring=None):
     """
     Формує таблицю режиму «РВ (Заходи)» за один рік.
 
@@ -464,7 +492,7 @@ def build_rv_measures_table(strat_df, monitoring_df, year):
       Захід · Бал I кв (G) · Бал I пів (H) · Бал 9 міс (I) ·
       Бал РІК (J) · Кінцевий результат (K)
     """
-    base = build_mio_measures_table(strat_df, monitoring_df, year)
+    base = measure_monitoring if measure_monitoring is not None else build_mio_measures_table(strat_df, monitoring_df, year)
     if base.empty:
         return base
 
@@ -474,7 +502,7 @@ def build_rv_measures_table(strat_df, monitoring_df, year):
         h_half = rv_period_score(r["Стан · I пів"])
         i_9m   = rv_period_score(r["Стан · 9 міс"])
         j_year = rv_year_score(r["Факт/План, %"])
-        k_res  = rv_final_result(j_year)
+        k_res  = rv_final_result(j_year, start_year=r["Рік початку"], report_year=int(year))
 
         rows.append({
             "Стратегічна ціль": r["Стратегічна ціль"],
@@ -502,28 +530,23 @@ def rv_averageif(values):
     Усереднює лише числові бали (0–1), ігноруючи текстові «х»/«в/а».
     Якщо числових немає — повертає «х» (еквівалент ЕСЛИОШИБКА(…;"х")).
     """
-    nums = [v for v in values if isinstance(v, (int, float))]
+    nums = [v for v in values if _int_is_num(v)]
     if not nums:
         return "х"
-    return sum(nums) / len(nums)
+    return min(1.0, sum(nums) / len(nums))
 
 
-def rv_goal_final_result(year_score):
-    """Кінцевий результат для СЦ/Завдання за балом РІК (колонка H).
 
-    Відтворює: =ЕСЛИ(H=1;«Виконано»; ЕСЛИ(И(H>0.75;H<1);«Частково виконано»;
-                  ЕСЛИ(H="х";«Не настав час»;«Не виконано»)))
-    """
-    if not isinstance(year_score, (int, float)):    # H = "х"  ($AM$5)
-        return ST_NOTYET                             # «Не настав час»
-    if year_score >= 1.0 - 1e-9:                     # H = $AM$1 (100%)
-        return ST_DONE                               # «Виконано»
-    if 0.75 < year_score < 1.0:                      # И(>$AM$2; <$AM$1)
-        return ST_PARTIAL                            # «Частково виконано»
-    return ST_NOTDONE
+def rv_goal_final_result(year_score, measure_statuses=()):
+    if _int_is_num(year_score):
+        return _numeric_status(year_score)
+    states = set(measure_statuses)
+    if states in ({ST_NOTYET}, {ST_OBSOLETE}):
+        return next(iter(states))
+    return _NO_YEAR
 
 
-def build_rv_goals_table(strat_df, monitoring_df, year):
+def build_rv_goals_table(strat_df, monitoring_df, year, *, measure_results=None):
     """Формує ієрархічну таблицю режиму «РВ (СЦ, Завдання)» за один рік.
 
     Дворівнева агрегація балів виконання з режиму «РВ (Заходи)»:
@@ -534,15 +557,16 @@ def build_rv_goals_table(strat_df, monitoring_df, year):
       Тип · Код · Назва · Бал · I кв · Бал · I пів · Бал · 9 міс ·
       Бал · РІК · Кінцевий результат · К-ть заходів · К-ть завдань
     """
-    measures_df = build_rv_measures_table(strat_df, monitoring_df, year)
+    measures_df = measure_results if measure_results is not None else build_rv_measures_table(strat_df, monitoring_df, year)
 
     # 1) Бали ЗАХОДІВ: код заходу → [I кв, I пів, 9 міс, РІК]
-    measure_scores = {}
+    measure_scores, measure_statuses = {}, {}
     if not measures_df.empty:
         for _, m in measures_df.iterrows():
             mcode = raw_value(m["Захід"])
             if mcode:
                 measure_scores[mcode] = [m[c] for c in RV_PERIOD_COLS]
+                measure_statuses[mcode] = m["Кінцевий результат"]
 
     # 2) Довідники цілей і завдань з ієрархії Страт_матриці
     goals = strat_df[strat_df["object_type"] == "goal"][["code", "name"]]
@@ -580,7 +604,7 @@ def build_rv_goals_table(strat_df, monitoring_df, year):
             "Тип": "goal", "Код": gcode, "Назва": goal_name.get(gcode, ""),
             "Бал · I кв": gp[0], "Бал · I пів": gp[1],
             "Бал · 9 міс": gp[2], "Бал · РІК": gp[3],
-            "Кінцевий результат": rv_goal_final_result(gp[3]),
+            "Кінцевий результат": rv_goal_final_result(gp[3], [status for code, status in measure_statuses.items() if code.startswith(gcode)]),
             "К-ть заходів": goal_meas_cnt.get(gcode, 0),
             "К-ть завдань": goal_task_cnt.get(gcode, 0),
         })
@@ -590,7 +614,7 @@ def build_rv_goals_table(strat_df, monitoring_df, year):
                 "Тип": "task", "Код": tcode, "Назва": task_name.get(tcode, ""),
                 "Бал · I кв": tp[0], "Бал · I пів": tp[1],
                 "Бал · 9 міс": tp[2], "Бал · РІК": tp[3],
-                "Кінцевий результат": rv_goal_final_result(tp[3]),
+                "Кінцевий результат": rv_goal_final_result(tp[3], [status for code, status in measure_statuses.items() if code.startswith(tcode)]),
                 "К-ть заходів": task_meas_cnt.get(tcode, 0),
                 "К-ть завдань": 0,
             })
@@ -601,108 +625,71 @@ def build_rv_goals_table(strat_df, monitoring_df, year):
 _MIO_GT_TARGET_YEAR = 2028
 
 
-_MIO_NA = "н.д."
-
-
-def _mio_gt_branch(fact, base, target, n1, n2):
-    """Одна гілка траєкторної оцінки (повторює структуру формули Excel)."""
-    rc = (fact / base) ** (1.0 / n1)       # POWER(Факт/база; 1/n1)
-    rt = (target / base) ** (1.0 / n2)     # POWER(Ціль/база; 1/n2)
-    if target - base < 0:                  # ціль на зниження
-        return (100 + (100 - rc * 100)) / (100 + (100 - rt * 100)) * 100
-    return rc / rt * 100
-
 
 def mio_gt_progress_score(is_goal, unit, fact_year, year,
-                          f2021, f2024, f2025, target_2028):
-    """Значення колонки «Оцінка прогресу у досягненні, %» за один рік.
-
-    Повертає число (%) або рядок «Виконується»/«х»/«» (немає даних).
-    """
-    # --- бінарний показник «так/ні» ---
+                          f2021, f2024, f2025, target_2028, indicator_name=""):
+    """Score against the 2028 milestone, including the 2029 model column."""
+    fact_text = raw_value(fact_year).casefold()
+    target_text = raw_value(target_2028).casefold()
+    if fact_text in {"", "н.д.", "н.д"} or target_text in {"", "н.д.", "н.д"}:
+        return ""
     if is_yes_no_unit(unit):
-        return "Виконується" if is_positive_yes(fact_year) else "х"
+        if fact_text in {"так", "ні"} and target_text in {"так", "ні"}:
+            return 100.0 if fact_text == target_text else 0.0
+        return "Помилка: очікується так/ні"
 
-    J = parse_number(fact_year)
-
-    # --- завдання (LEN(код)≠2): простий Факт/Ціль×100 ---
-    if not is_goal:
-        X = parse_number(target_2028)
-        if J is None or X in (None, 0):
+    fact, target = map(parse_number, (fact_year, target_2028))
+    if fact is None or target is None:
+        return "Помилка: очікується число"
+    anchors = ((parse_number(f2025), 2025), (parse_number(f2024), 2024), (parse_number(f2021), 2021))
+    base, base_year = next(((value, y) for value, y in anchors if value is not None), (None, None))
+    unit_text = raw_value(unit).casefold()
+    lower_better = unit_text.startswith("місце") or bool(re.search(
+        r"неформальній зайнятості|не працює, не навчається", raw_value(indicator_name).casefold()
+    ))
+    if re.search(r"0\s*[-–—]\s*без змін", unit_text):
+        if base is None:
             return ""
-        return J / X * 100
-
-    # --- ціль (LEN(код)=2): траєкторна формула ---
-    if J is None:                          # ЕСЛИ(J="";"")
-        return ""
-    X = parse_number(target_2028)
-    I = parse_number(f2025)
-    H = parse_number(f2024)
-    G = parse_number(f2021)
-    if X in (None, 0):
-        return ""
-
-    # I="н.д." (або відсутнє) → база 2024 з фолбеком на 2021 (ЕСЛИОШИБКА)
-    if raw_value(f2025).lower() == _MIO_NA or I is None:
-        try:
-            if H in (None, 0):
-                raise ValueError
-            return _mio_gt_branch(J, H, X, year - 2024, _MIO_GT_TARGET_YEAR - 2024)
-        except (ZeroDivisionError, ValueError, TypeError):
-            if G in (None, 0):
-                return ""
-            return _mio_gt_branch(J, G, X, year - 2021, _MIO_GT_TARGET_YEAR - 2021)
-
-    # звичайний шлях: база = факт 2025 (I). Степені: 1/(рік−2025) та 1/(2028−2025).
-    return _mio_gt_branch(J, I, X, year - 2025, _MIO_GT_TARGET_YEAR - 2025)
+        return 100.0 if (fact <= base if lower_better else fact >= base) else 0.0
+    if base is not None and target == base:
+        return 100.0 if fact >= target else 0.0
+    if target <= 0 or fact < 0 or (base is not None and base <= 0):
+        return max(0.0, min(100.0, (fact - base) / (target - base) * 100)) if base is not None else ""
+    if is_goal and base is not None:
+        if (fact <= target if target < base else fact >= target):
+            return 100.0
+        fact_rate = (fact / base) ** (1 / (int(year) - base_year))
+        target_rate = (target / base) ** (1 / (_MIO_GT_TARGET_YEAR - base_year))
+        ratio = (2 - fact_rate) / (2 - target_rate) if target < base else fact_rate / target_rate
+        return max(0.0, min(100.0, ratio * 100))
+    if base is not None and target < base:
+        return 100.0 if fact <= target else target / fact * 100
+    return max(0.0, min(100.0, fact / target * 100))
 
 
 def mio_gt_change(unit, fact_year, fact_prev):
-    """«Зміна до попереднього року, %» = ЕСЛИ(од.=«так/ні»;«х»; Факт/Факт_поп×100)."""
     if is_yes_no_unit(unit):
-        return "х"
-    f = parse_number(fact_year)
-    p = parse_number(fact_prev)
-    if f is None or p in (None, 0):
         return ""
-    return f / p * 100
+    fact, previous = map(parse_number, (fact_year, fact_prev))
+    if fact is None or previous in (None, 0):
+        return ""
+    return fact / previous * 100
 
 
-def _mio_indicator_year_fact(mon_index, code, year,
-                             indicator_name="", ind_index=None):
-    """Факт показника за РІК із погоджених подань (Stream 2).
-
-    П7: подання індикаторів тепер зберігають НАЗВУ показника
-    (indicator_name), тому для цілей із кількома показниками факт
-    підтягується саме до свого показника, а не «розмазується» на всі.
-    Старі подання без назви — фолбек на спільний код (як раніше).
-    """
-    code_v = raw_value(code)
-    ind_key = normalize_name(indicator_name)
-    # Подані значення індикаторів «станом на дату» лягають у квартал дати
-    # подання, тому беремо НАЙНОВІШИЙ доступний квартал року (IV → I).
-    for _q in ("IV", "III", "II", "I"):
-        if ind_index is not None:
-            bucket = ind_index.get((code_v, str(year), _q))
-            if bucket:
-                rec = bucket.get(ind_key)
-                if rec is None and ind_key:
-                    rec = bucket.get("")     # старі подання без назви
-                if rec is None and not ind_key:
-                    if len(bucket) == 1:
-                        rec = next(iter(bucket.values()))
-                if rec is not None:
-                    return raw_value(rec.get("numeric_value"))
-        rec = mon_index.get((code_v, str(year), _q))
-        if rec is not None:
-            # захист: не віддавати факт заходу як факт показника
-            kind = raw_value(rec.get("object_kind")).lower()
-            if kind in ("", "indicator"):
-                return raw_value(rec.get("numeric_value"))
+def _mio_indicator_year_fact(ind_index, code, year, indicator, *, allow_legacy):
+    """Use the most recent approved value belonging to this exact indicator."""
+    name = normalize_name(indicator)
+    for quarter in ("IV", "III", "II", "I"):
+        bucket = ind_index.get((code, str(year), quarter), {})
+        record = bucket.get(name)
+        if record is None and allow_legacy:
+            record = bucket.get("")
+        if record is not None:
+            return raw_value(_submission_fact(record))
     return ""
 
 
-_MIO_GT_YEARS = [2026, 2027, 2028]
+_MIO_GT_YEARS = PLAN_YEARS
 
 
 def build_mio_goals_tasks_table(strat_df, monitoring_df):
@@ -715,16 +702,19 @@ def build_mio_goals_tasks_table(strat_df, monitoring_df):
     if strat_df is None or strat_df.empty:
         return pd.DataFrame()
 
-    mon_index = _approved_monitoring_index(monitoring_df)
     ind_index = _approved_indicator_index(monitoring_df)
     goal_types = {"goal", "goal_indicator"}
     task_types = {"task", "task_indicator"}
+    indicator_rows = strat_df[strat_df["object_type"].isin(goal_types | task_types)]
+    if indicator_rows.empty or "indicator" not in indicator_rows.columns:
+        return pd.DataFrame()
+    indicator_names = indicator_rows["indicator"].map(normalize_name)
+    distinct_indicators = indicator_names[indicator_names.ne("")].groupby(indicator_rows["code"].map(raw_value)).nunique()
 
     rows = []
-    for _, r in strat_df.iterrows():
+    seen = set()
+    for _, r in indicator_rows.iterrows():
         otype = raw_value(r.get("object_type"))
-        if otype not in goal_types and otype not in task_types:
-            continue
         indicator = raw_value(r.get("indicator"))
         if not indicator:                  # рядок без показника пропускаємо
             continue
@@ -737,11 +727,15 @@ def build_mio_goals_tasks_table(strat_df, monitoring_df):
             code = raw_value(r.get("parent_task_code")) or raw_value(r.get("code"))
             owner = raw_value(r.get("parent_task_name"))
 
+        identity = (code, normalize_name(indicator))
+        if identity in seen:
+            continue
+        seen.add(identity)
         unit = raw_value(r.get("unit")).replace("\n", " ").strip()
         f2021 = raw_value(r.get("base_2021"))
         f2024 = raw_value(r.get("fact_2024"))
         f2025 = raw_value(r.get("fact_2025"))
-        target = raw_value(r.get("target_2028_end"))
+        target = raw_value(r.get("target_2028_end", r.get("strategic_target_2028")))
 
         entry = {
             "Рівень": "goal" if is_goal else "task",
@@ -753,20 +747,25 @@ def build_mio_goals_tasks_table(strat_df, monitoring_df):
             "Факт 2024": f2024,
             "Факт 2025": f2025,
             "Ціль 2028": target,
+            "Ціль 2034": raw_value(r.get("target_2034", r.get("strategic_target_2034"))),
         }
 
         prev_fact = f2025                  # попередній для 2026 — факт 2025
         for y in _MIO_GT_YEARS:
             fact_y = _mio_indicator_year_fact(
-                mon_index, code, y,
-                indicator_name=indicator, ind_index=ind_index)
+                ind_index, code, y, indicator, allow_legacy=distinct_indicators.get(code, 0) == 1
+            )
             entry[f"Факт {y}"] = fact_y
             entry[f"Зміна {y}"] = mio_gt_change(unit, fact_y, prev_fact)
             entry[f"Оцінка {y}"] = mio_gt_progress_score(
-                is_goal, unit, fact_y, y, f2021, f2024, f2025, target
+                is_goal, unit, fact_y, y, f2021, f2024, f2025, target, indicator
             )
             prev_fact = fact_y             # для наступного року попередній — цей факт
 
+        fact_2028, target_num = map(parse_number, (entry["Факт 2028"], target))
+        comparable = not is_yes_no_unit(unit) and fact_2028 is not None and target_num not in (None, 0)
+        entry["Факт/ціль 2028, %"] = fact_2028 / target_num * 100 if comparable else ""
+        entry["Відхилення 2028"] = fact_2028 - target_num if comparable else ""
         rows.append(entry)
 
     return pd.DataFrame(rows)
@@ -777,20 +776,17 @@ _INT_WEIGHTS = (0.20, 0.30, 0.50)
 
 def _int_is_num(v):
     """Справжнє число (не None, не NaN). NaN з DataFrame має проходити як «порожньо»."""
-    return isinstance(v, (int, float)) and not (isinstance(v, float) and math.isnan(v))
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def numeric_percent(value):
+    return float(value) if _int_is_num(value) else None
+
 
 
 def _int_h_value(progress):
-    """H-величина за показником = «Оцінка прогресу, %» (M).
-
-    Відтворює Excel H = IFERROR(IF(OR(M="";M=0);"х";M/100);"х"):
-    числове ≠ 0 → саме значення (у %); 0, порожнє чи текст («Виконується»/«х»)
-    → None (виключається із середніх AVERAGEIF, як текст «х»).
-    Масштаб лишаємо у %, бо інтеграл — лінійна зважена сума (×100 наприкінці).
-    """
-    if _int_is_num(progress) and progress != 0:
-        return float(progress)
-    return None
+    """A numeric zero is a measured result and participates in averages."""
+    return min(100.0, float(progress)) if _int_is_num(progress) else None
 
 
 def _int_avg(values):
@@ -799,7 +795,7 @@ def _int_avg(values):
     return sum(nums) / len(nums) if nums else None
 
 
-def build_integral_table(strat_df, monitoring_df):
+def build_integral_table(strat_df, monitoring_df, *, indicators=None, hierarchy_results=None, years=PLAN_YEARS):
     """Будує дані режиму «Інт_Оцінка».
 
     Повертає (rows_df, goals_df):
@@ -809,14 +805,14 @@ def build_integral_table(strat_df, monitoring_df):
       • goals_df — зведення по цілях × роки (Інтеграл + компоненти I/J/K) для KPI,
         короткого підсумку й експорту.
     """
-    mio = build_mio_goals_tasks_table(strat_df, monitoring_df)
+    mio = indicators if indicators is not None else build_mio_goals_tasks_table(strat_df, monitoring_df)
     if mio is None or mio.empty:
         return pd.DataFrame(), pd.DataFrame()
 
     # 1) Бал РІК виконання заходів по роках (з «РВ (СЦ, Завдання)») → {рік: {код: бал}}
     rv_score = {}
-    for y in _MIO_GT_YEARS:
-        rvg = build_rv_goals_table(strat_df, monitoring_df, y)
+    for y in years:
+        rvg = hierarchy_results[y] if hierarchy_results is not None else build_rv_goals_table(strat_df, monitoring_df, y)
         d = {}
         if rvg is not None and not rvg.empty:
             for _, rr in rvg.iterrows():
@@ -834,7 +830,7 @@ def build_integral_table(strat_df, monitoring_df):
     goal_Jcomp, goal_int = {}, {}    # середнє J завдань цілі · інтеграл
     wI, wJ, wK = _INT_WEIGHTS
 
-    for y in _MIO_GT_YEARS:
+    for y in years:
         gK, tJ, gI, tI, gJc, gInt = {}, {}, {}, {}, {}, {}
 
         for tcode in task_codes:
@@ -854,9 +850,10 @@ def build_integral_table(strat_df, monitoring_df):
             jts = [tJ[tc] for tc in task_codes
                    if tc.startswith(gcode) and isinstance(tJ.get(tc), (int, float))]
             gJc[gcode] = sum(jts) / len(jts) if jts else None
-            gInt[gcode] = (wI * (gI[gcode] or 0)
-                           + wJ * (gJc[gcode] or 0)
-                           + wK * (gK[gcode] or 0))
+            components = (gI[gcode], gJc[gcode], gK[gcode])
+            gInt[gcode] = min(100.0, sum(w * value for w, value in zip((wI, wJ, wK), components))) if all(
+                _int_is_num(value) for value in components
+            ) else "х"
 
         goal_K[y], task_J[y] = gK, tJ
         goal_I[y], task_I[y] = gI, tI
@@ -880,7 +877,7 @@ def build_integral_table(strat_df, monitoring_df):
             "Індикатор": r["Індикатор"], "Од. виміру": r["Од. виміру"],
             "is_goal_anchor": g_anchor, "is_task_anchor": t_anchor,
         }
-        for y in _MIO_GT_YEARS:
+        for y in years:
             entry[f"fact_{y}"] = r[f"Факт {y}"]
             entry[f"h_{y}"] = r[f"Оцінка {y}"]            # відображаємо як прогрес, %
             # I — бал заходів цілі (на якорі цілі) або завдання (на якорі завдання)
@@ -902,7 +899,7 @@ def build_integral_table(strat_df, monitoring_df):
                  for _, r in goal_rows.iterrows()}
     for gcode in goal_codes:
         rec = {"Код": gcode, "Ціль": goal_name.get(gcode, "")}
-        for y in _MIO_GT_YEARS:
+        for y in years:
             rec[f"Заходи {y}"] = goal_I[y].get(gcode)
             rec[f"Завдання {y}"] = goal_Jcomp[y].get(gcode)
             rec[f"Прогрес {y}"] = goal_K[y].get(gcode)
@@ -912,7 +909,7 @@ def build_integral_table(strat_df, monitoring_df):
     return rows_df, goals_df
 
 
-FIN_SHEET_CANDIDATES = ["МіО Фінансування", "Фінансування", "БП", "Sheet1", "Аркуш1"]
+FIN_SHEET_CANDIDATES = ["МіО Фінансування (Новий)", "МіО Фінансування", "Фінансування", "БП", "Sheet1", "Аркуш1"]
 
 
 FIN_CODE_KEYS   = ["код заходу", "код", "захід", "strat_code", "measure_code", "code", "кпкв код"]
@@ -973,13 +970,11 @@ def _fin_year_columns(columns):
 
 
 def _fin_lookup(fin_index, code, year):
-    """Бере бюджетний запис за (код, рік); якщо немає — пробує без року."""
-    return (fin_index.get((code, str(year)))
-            or fin_index.get((code, ""))
-            or {})
+    """Use only the requested year; an undated legacy file covers the 2026 report."""
+    return fin_index.get((code, str(year))) or (fin_index.get((code, "")) if int(year) == PLAN_YEARS[0] else None) or {}
 
 
-def build_financing_table(strat_df, monitoring_df, fin_index, year):
+def build_financing_table(strat_df, monitoring_df, fin_index, year, *, measure_monitoring=None, measure_results=None):
     """
     Формує таблицю режиму «МіО Фінансування» за один рік.
 
@@ -988,13 +983,15 @@ def build_financing_table(strat_df, monitoring_df, fin_index, year):
       План, млрд грн · Факт, млрд грн · % виконання (фін.) ·
       Стан виконання заходу, % · Коефіцієнт еластичності.
     """
-    base = build_mio_measures_table(strat_df, monitoring_df, year)
+    base = measure_monitoring if measure_monitoring is not None else build_mio_measures_table(strat_df, monitoring_df, year)
     if base.empty:
         return base
 
     # Стан виконання заходу = «Бал · РІК» з «РВ (Заходи)» (модель: VLOOKUP,
     # стовпець 7/14/21 для 2026/2027/2028). Бал РІК — частка 0–1 / «х» / «в/а».
-    rv = build_rv_measures_table(strat_df, monitoring_df, year)
+    rv = measure_results if measure_results is not None else build_rv_measures_table(
+        strat_df, monitoring_df, year, measure_monitoring=base
+    )
     rv_year_by_code = {}
     if not rv.empty:
         for _, rr in rv.iterrows():
@@ -1034,14 +1031,14 @@ def build_financing_table(strat_df, monitoring_df, fin_index, year):
             continue  # фінансування немає — захід не відображається
 
         # % виконання (фін.) = Факт / План (модель: H = G/F). У відсотках (×100).
-        if plan_bln not in (None, 0) and fact_bln is not None:
+        if plan_bln is not None and plan_bln > 0 and fact_bln is not None:
             fin_pct = fact_bln / plan_bln * 100.0
         else:
             fin_pct = None
 
         # Стан виконання заходу, % = Бал РІК заходу × 100 (частка 0–1 → %).
         rv_year = rv_year_by_code.get(code, "х")
-        if isinstance(rv_year, (int, float)):
+        if _int_is_num(rv_year):
             state_pct = rv_year * 100.0
         else:
             state_pct = rv_year  # "х" / "в/а"
@@ -1072,6 +1069,20 @@ def build_financing_table(strat_df, monitoring_df, fin_index, year):
 
     return pd.DataFrame(rows)
 
+def summarize_financing(frame):
+    """Keep missing facts distinct and compare plan/fact only on matched rows."""
+    if frame.empty:
+        return None, None, None
+    plan = pd.to_numeric(frame["План, млрд грн"], errors="coerce")
+    fact = pd.to_numeric(frame["Факт, млрд грн"], errors="coerce")
+    comparable = plan.gt(0) & fact.notna()
+    return (
+        float(plan.sum()) if plan.notna().any() else None,
+        float(fact.sum()) if fact.notna().any() else None,
+        float(fact[comparable].sum() / plan[comparable].sum() * 100) if comparable.any() else None,
+    )
+
+
 def load_financing_index(path: str | Path = "БП під моніторинг СП.xlsx") -> dict:
     """Pure reusable loader for the financing source used by MіO and Analytics."""
     index: dict = {}
@@ -1083,7 +1094,28 @@ def load_financing_index(path: str | Path = "БП під моніторинг С
     if sheet is None:
         return index
     try:
-        df = xls.parse(sheet)
+        with xls:
+            if sheet == "МіО Фінансування (Новий)":
+                layout = xls.parse(sheet, header=None)
+                offsets = {year: 5 + 6 * position for position, year in enumerate(PLAN_YEARS)}
+                if len(layout) > 3 and all(
+                    offset + 1 < layout.shape[1]
+                    and parse_number(layout.iloc[1, offset]) == year
+                    and "факт" in raw_value(layout.iloc[2, offset + 1]).casefold()
+                    for year, offset in offsets.items()
+                ):
+                    for row in layout.iloc[4:].itertuples(index=False, name=None):
+                        code = raw_value(row[2])
+                        if not re.fullmatch(r"\d+\.\d+\.\d+\.?", code):
+                            continue
+                        for year, offset in offsets.items():
+                            index[(code, str(year))] = {
+                                "kpkvk": raw_value(row[4]),
+                                "plan_bln": parse_number(row[offset]),
+                                "fact_bln": parse_number(row[offset + 1]),
+                            }
+                    return index
+            df = xls.parse(sheet)
     except Exception:
         return index
     if df is None or df.empty:
@@ -1127,27 +1159,35 @@ def load_financing_index(path: str | Path = "БП під моніторинг С
     return index
 
 
-def build_mio_analytics(strat_df: pd.DataFrame, monitoring_df: pd.DataFrame, years: list[int] | tuple[int, ...], financing_path: str | Path = "БП під моніторинг СП.xlsx") -> dict[str, pd.DataFrame]:
-    """Reusable MіO analytical outputs without UI or alternative methodology."""
-    years = sorted({int(y) for y in years if int(y) in _MIO_GT_YEARS}) or [2026]
-    rows_df, goals_df = build_integral_table(strat_df, monitoring_df)
-    if not goals_df.empty:
-        keep = ["Код", "Ціль"] + [c for c in goals_df.columns if any(c.endswith(f" {y}") for y in years)]
-        goals_df = goals_df[[c for c in keep if c in goals_df.columns]].copy()
-    # Expose the same measure-level MIO tables as reusable analytical inputs.
-    measure_parts=[]
+def build_mio_analytics(
+    strat_df: pd.DataFrame,
+    monitoring_df: pd.DataFrame,
+    years: list[int] | tuple[int, ...],
+    financing_path: str | Path = "БП під моніторинг СП.xlsx",
+) -> dict[str, pd.DataFrame]:
+    """Calculate each requested annual stage once for analytical consumers."""
+    years = sorted({int(year) for year in years if int(year) in PLAN_YEARS}) or [PLAN_YEARS[0]]
+    indicators = build_mio_goals_tasks_table(strat_df, monitoring_df)
+    financing_index = load_financing_index(financing_path)
+    hierarchy_results, monitor_parts, financing_parts = {}, [], []
     for year in years:
-        part=build_mio_measures_table(strat_df, monitoring_df, year)
-        if part is not None and not part.empty:
-            part=part.copy(); part["Рік"]=year; measure_parts.append(part)
-    measures=pd.concat(measure_parts, ignore_index=True) if measure_parts else pd.DataFrame()
-
-    fin_index = load_financing_index(financing_path)
-    fin_parts=[]
-    for year in years:
-        part=build_financing_table(strat_df, monitoring_df, fin_index, year)
-        if part is not None and not part.empty:
-            part=part.copy(); part["Рік"]=year; fin_parts.append(part)
-    financing=pd.concat(fin_parts, ignore_index=True) if fin_parts else pd.DataFrame()
-    gt=build_mio_goals_tasks_table(strat_df, monitoring_df)
-    return {"integral_rows": rows_df, "goals": goals_df, "goals_tasks": gt, "measures": measures, "financing": financing}
+        monitored = build_mio_measures_table(strat_df, monitoring_df, year)
+        results = build_rv_measures_table(strat_df, monitoring_df, year, measure_monitoring=monitored)
+        hierarchy_results[year] = build_rv_goals_table(strat_df, monitoring_df, year, measure_results=results)
+        financed = build_financing_table(
+            strat_df, monitoring_df, financing_index, year, measure_monitoring=monitored, measure_results=results
+        )
+        if not monitored.empty:
+            monitor_parts.append(monitored.assign(Рік=year))
+        if not financed.empty:
+            financing_parts.append(financed.assign(Рік=year))
+    rows, goals = build_integral_table(
+        strat_df, monitoring_df, indicators=indicators, hierarchy_results=hierarchy_results, years=years
+    )
+    return {
+        "integral_rows": rows,
+        "goals": goals,
+        "goals_tasks": indicators,
+        "measures": pd.concat(monitor_parts, ignore_index=True) if monitor_parts else pd.DataFrame(),
+        "financing": pd.concat(financing_parts, ignore_index=True) if financing_parts else pd.DataFrame(),
+    }

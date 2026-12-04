@@ -95,18 +95,22 @@ def load_manual_closeout_records() -> pd.DataFrame:
         request_rows = fetch_all(
             "monitoring_requests",
             "id,strat_code,year,quarter,approval_status,scheme_label,object_kind",
-        ) or []
-        request_by_id = {
-            int(r.get("id")): dict(r)
-            for r in request_rows
-            if r.get("id") is not None
-        }
+        )
     except Exception:
-        request_by_id = {}
+        request_rows = []
+    return expand_confirmed_closeout_records(rows, request_rows, columns=columns)
 
+
+def expand_confirmed_closeout_records(rows, request_rows, *, columns=None) -> pd.DataFrame:
+    """Expand confirmed records with the supplied requests, without database reads."""
+    request_by_id = {
+        int(row["id"]): row for row in (request_rows or []) if row.get("id") is not None
+    }
     expanded = []
     for source in rows or []:
         row = dict(source)
+        if raw_value(row.get("approval_status")) != "Підтверджено":
+            continue
         code = raw_value(row.get("strat_code"))
         year = year_to_display(row.get("period_year"))
         quarter = quarter_to_display(row.get("period_quarter"))
@@ -151,6 +155,8 @@ def load_manual_closeout_records() -> pd.DataFrame:
             item["materialization_ok"] = bool(valid_materialized_ids)
             item["valid_materialized_request_ids"] = valid_materialized_ids
             expanded.append(item)
+    if columns is None:
+        return pd.DataFrame(expanded)
     return pd.DataFrame(expanded, columns=columns + ["year", "quarter", "materialization_ok", "valid_materialized_request_ids"])
 
 

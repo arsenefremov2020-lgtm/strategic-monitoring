@@ -16,19 +16,17 @@ import pandas as pd
 
 from core.db import fetch_all
 from core.strategic_data import load_strat_matrix
-from core.statuses import normalize_to_model_status
+from core.config import PLAN_YEARS
+from core.periods import quarter_key
+from core.closeouts import append_confirmed_closeout_facts, expand_confirmed_closeout_records
+from core import mio_shared
 from core.dashboard_metrics import build_period_kpi_snapshot, DASHBOARD_FORMULA_VERSION
 
 KYIV_TZ = ZoneInfo("Europe/Kyiv")
 ARCHIVE_SCHEMA_VERSION = "DEMO2-ARCHIVE-2"
 
-STATUS_SCORE = {
-    "Виконано": 100.0,
-    "Частково виконано": 75.0,
-    "Не виконано": 0.0,
-    "Не настав час": None,
-    "Втратило актуальність": None,
-}
+
+
 
 QUARTER_MAP = {
     1: "I",
@@ -99,50 +97,6 @@ def _quarter_key(value: Any) -> str:
     return QUARTER_MAP.get(value, QUARTER_MAP.get(raw, raw))
 
 
-def _numeric(value: Any) -> float | None:
-    if value in (None, ""):
-        return None
-    try:
-        return float(str(value).replace(" ", "").replace(",", "."))
-    except (TypeError, ValueError):
-        return None
-
-
-def _approved_request_index(requests: list[dict[str, Any]]) -> dict[tuple[str, int, str], dict[str, Any]]:
-    approved = [row for row in requests if _clean(row.get("approval_status")) == "Погоджено"]
-    approved.sort(key=lambda row: _clean(row.get("submitted_at")))
-    index: dict[tuple[str, int, str], dict[str, Any]] = {}
-    for row in approved:
-        if _clean(row.get("object_kind")).lower() == "indicator":
-            continue
-        code = _clean(row.get("strat_code"))
-        try:
-            year = int(row.get("year"))
-        except (TypeError, ValueError):
-            continue
-        quarter = _quarter_key(row.get("quarter"))
-        if code and quarter:
-            index[(code, year, quarter)] = row
-    return index
-
-
-def _is_yes_no(unit: Any, plan: Any) -> bool:
-    unit_text = _clean(unit).lower()
-    plan_text = _clean(plan).lower()
-    return "так/ні" in unit_text or "так / ні" in unit_text or plan_text in {"так", "ні"}
-
-
-def _annual_ratio(unit: Any, fact: Any, plan: Any) -> float | None:
-    if _is_yes_no(unit, plan):
-        if not _clean(fact) or not _clean(plan):
-            return None
-        return 100.0 if _clean(fact).lower() == _clean(plan).lower() == "так" else 0.0
-    fact_n = _numeric(fact)
-    plan_n = _numeric(plan)
-    if fact_n is None or plan_n in (None, 0):
-        return None
-    return round(fact_n / plan_n * 100.0, 2)
-
 
 
 
@@ -203,164 +157,46 @@ def build_main_snapshot(
     return _records(frame)
 
 
-def _mio_plan_is_x(plan: Any) -> bool:
-    return _clean(plan).lower() == "х"
-
-
-def _mio_ratio(unit: Any, s1: str, s2: str, s3: str, year_fact: Any, plan: Any) -> float | str:
-    """Формула «Факт/План, %» з чинного режиму М_заходи."""
-    if "Втратило актуальність" in (s1, s2, s3):
-        return "в/а"
-    if _mio_plan_is_x(plan) or not _clean(year_fact):
-        return "х"
-    if _is_yes_no(unit, plan):
-        fact_t = _clean(year_fact).lower()
-        plan_t = _clean(plan).lower()
-        return 100.0 if fact_t == plan_t == "так" else 0.0
-    fact_n = _numeric(year_fact)
-    plan_n = _numeric(plan)
-    if fact_n is None or plan_n in (None, 0):
-        return "х"
-    return round(fact_n / plan_n * 100.0, 6)
-
-
-def _mio_year_status(
-    unit: Any,
-    s1: str,
-    s2: str,
-    s3: str,
-    year_fact: Any,
-    plan: Any,
-    ratio: float | str,
-) -> str:
-    """Формула річного статусу з чинного режиму М_заходи."""
-    if "Втратило актуальність" in (s1, s2, s3):
-        return "Втратило актуальність"
-    if _mio_plan_is_x(plan) or not _clean(year_fact):
-        return "Не настав час"
-    if _is_yes_no(unit, plan):
-        fact_t = _clean(year_fact).lower()
-        plan_t = _clean(plan).lower()
-        if fact_t == plan_t:
-            return "Виконано"
-        if fact_t == "ні":
-            return "Не виконано"
-        return "Не настав час"
-    if not isinstance(ratio, (int, float)):
-        return "Не настав час"
-    if ratio > 99.99:
-        return "Виконано"
-    if 74.99 < ratio < 100:
-        return "Частково виконано"
-    if ratio == 0:
-        return "Не настав час"
-    return "Не виконано"
-
-
 def build_mio_snapshot(
     strat_df: pd.DataFrame,
     requests: list[dict[str, Any]],
+    *,
+    closeouts: list[dict[str, Any]] | None = None,
+    period_locks: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Фіксує чинні складові режиму «М_заходи» для всіх ССП і 2026–2028 років."""
+    """Capture the same annual measure results used by MіO and Analytics."""
     if strat_df is None or strat_df.empty or "object_type" not in strat_df.columns:
         return [], []
 
-    # Погоджені подання заходів; останнє подання періоду перемагає.
-    approved = [
-        row for row in requests
-        if _clean(row.get("approval_status")) == "Погоджено"
-        and _clean(row.get("object_kind")).lower() != "indicator"
-    ]
-    approved.sort(key=lambda row: (_clean(row.get("submitted_at")), int(row.get("id") or 0)))
-    index: dict[tuple[str, int, str], dict[str, Any]] = {}
-    current_names = {
-        _clean(row.get("code")): _clean(row.get("name"))
-        for _, row in strat_df[strat_df["object_type"] == "measure"].iterrows()
+    closeout_records = expand_confirmed_closeout_records(closeouts, requests)
+    monitoring_df = append_confirmed_closeout_facts(pd.DataFrame(requests), closeout_records, include_incomplete=False)
+    locked = {
+        (str(row.get("year")), quarter_key(row.get("quarter")))
+        for row in (period_locks or []) if row.get("locked") is True
     }
-    for row in approved:
-        code = _clean(row.get("strat_code"))
-        stored_name = _clean(row.get("object_name"))
-        current_name = current_names.get(code, "")
-        if stored_name and current_name:
-            norm_stored = " ".join(stored_name.casefold().split())
-            norm_current = " ".join(current_name.casefold().split())
-            if norm_stored != norm_current:
-                continue
-        try:
-            year = int(row.get("year"))
-        except (TypeError, ValueError):
+    if locked and not monitoring_df.empty:
+        is_locked = monitoring_df.apply(
+            lambda row: (str(row.get("year")), quarter_key(row.get("quarter"))) in locked, axis=1
+        )
+        monitoring_df = monitoring_df.loc[~is_locked]
+    annual_frames = []
+    for year in PLAN_YEARS:
+        monitored = mio_shared.build_mio_measures_table(strat_df, monitoring_df, year)
+        if monitored.empty:
             continue
-        quarter = _quarter_key(row.get("quarter"))
-        if code and quarter in {"I", "II", "III", "IV"}:
-            index[(code, year, quarter)] = row
+        results = mio_shared.build_rv_measures_table(
+            strat_df, monitoring_df, year, measure_monitoring=monitored
+        )
+        data = monitored.rename(columns={"Захід": "Код заходу", "Од. виміру": "Одиниця виміру"})
+        data.insert(0, "Рік", year)
+        data["Річний бал виконання"] = pd.to_numeric(results["Бал · РІК"], errors="coerce") * 100
+        data["Кінцевий результат"] = results["Кінцевий результат"]
+        annual_frames.append(data.drop(columns=["Рік початку"]))
 
-    measures = strat_df[strat_df["object_type"] == "measure"].copy()
-    detail: list[dict[str, Any]] = []
-    score_map = {"Виконано": 100.0, "Частково виконано": 75.0, "Не виконано": 0.0}
-
-    for _, measure in measures.iterrows():
-        code = _clean(measure.get("code"))
-        department = _clean(measure.get("resp_main"))
-        unit = _clean(measure.get("unit")).replace("\n", " ")
-        for year in (2026, 2027, 2028):
-            plan = measure.get(f"target_{year}", "")
-            facts: dict[str, Any] = {}
-            statuses: dict[str, str] = {}
-            for quarter in ("I", "II", "III", "IV"):
-                row = index.get((code, year, quarter), {})
-                fact = row.get("numeric_value")
-                if fact in (None, ""):
-                    fact = row.get("value_text")
-                facts[quarter] = _json_value(fact)
-                statuses[quarter] = normalize_to_model_status(row.get("status"))
-
-            ratio = _mio_ratio(
-                unit,
-                statuses["I"],
-                statuses["II"],
-                statuses["III"],
-                facts["IV"],
-                plan,
-            )
-            year_status = _mio_year_status(
-                unit,
-                statuses["I"],
-                statuses["II"],
-                statuses["III"],
-                facts["IV"],
-                plan,
-                ratio,
-            )
-            detail.append({
-                "Рік": year,
-                "ССП": department,
-                "Стратегічна ціль": (
-                    f"{_clean(measure.get('parent_goal_code'))} {_clean(measure.get('parent_goal_name'))}"
-                ).strip(),
-                "Завдання": (
-                    f"{_clean(measure.get('parent_task_code'))} {_clean(measure.get('parent_task_name'))}"
-                ).strip(),
-                "Код заходу": code,
-                "Назва заходу": _clean(measure.get("name")),
-                "Індикатор": _clean(measure.get("indicator")),
-                "Одиниця виміру": unit,
-                "Факт · I кв": facts["I"],
-                "Стан · I кв": statuses["I"],
-                "Факт · I пів": facts["II"],
-                "Стан · I пів": statuses["II"],
-                "Факт · 9 міс": facts["III"],
-                "Стан · 9 міс": statuses["III"],
-                "Факт · РІК": facts["IV"],
-                "Стан · РІК": year_status,
-                "План (ціль. орієнтир)": _json_value(plan),
-                "Факт/План, %": ratio,
-                "Річний бал виконання": score_map.get(year_status),
-            })
-
-    detail_df = pd.DataFrame(detail)
-    if detail_df.empty:
-        return detail, []
-
+    if not annual_frames:
+        return [], []
+    detail_df = pd.concat(annual_frames, ignore_index=True)
+    detail = _records(detail_df)
     summary_rows: list[dict[str, Any]] = []
     for (year, department), group in detail_df.groupby(["Рік", "ССП"], dropna=False):
         scores = pd.to_numeric(group["Річний бал виконання"], errors="coerce").dropna()
@@ -378,6 +214,8 @@ def build_mio_snapshot(
             "Не виконано": int(status_counts.get("Не виконано", 0)),
             "Не настав час": int(status_counts.get("Не настав час", 0)),
             "Втратило актуальність": int(status_counts.get("Втратило актуальність", 0)),
+            "Немає фактичних даних": int(status_counts.get("Немає фактичних даних", 0)),
+            "Неможливо оцінити": int(status_counts.get("Неможливо оцінити", 0)),
         })
     return detail, summary_rows
 
@@ -414,7 +252,7 @@ def build_archive_payload(client: Any, actor: dict[str, Any], reason: str) -> tu
     closeout_versions = _safe_fetch(client, "closeout_request_versions")
     period_locks = _safe_fetch(client, "period_locks")
     main_snapshot = build_main_snapshot(strat_df, requests)
-    mio_detail, mio_summary = build_mio_snapshot(strat_df, requests)
+    mio_detail, mio_summary = build_mio_snapshot(strat_df, requests, closeouts=closeouts, period_locks=period_locks)
 
     coverage_label, year_from, year_to = _coverage(requests)
     generated_at = datetime.now(timezone.utc)

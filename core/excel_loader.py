@@ -38,4 +38,7 @@ def read_excel_sheet(
 
 def clear_excel_cache() -> None:
     """Скидає кеш сирих аркушів (використовується кнопкою оновлення / після заміни файлу)."""
+    from core.deputies import clear_deputies_cache
+
     read_excel_sheet.cache_clear()
+    clear_deputies_cache()

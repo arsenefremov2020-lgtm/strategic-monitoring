@@ -16,6 +16,7 @@ import pandas as pd
 import streamlit as st
 
 from core import approval_schemes as schemes
+from core.config import PLAN_YEARS
 from core.timeutils import KYIV_TZ, now_kyiv
 from core.ui import render_readonly_table
 
@@ -493,7 +494,7 @@ def build_measure_card_pdf(
         [p("Головний виконавець", small_bold), p(measure.get("department"))],
         [p("Співвиконавці", small_bold), p("; ".join(filter(None, [clean(measure.get("department_co_1")), clean(measure.get("department_co_2"))])))],
         [p("Строк виконання", small_bold), p(measure.get("period"))],
-        [p("План 2026 / 2027 / 2028", small_bold), p(" / ".join(clean(measure.get(f"target_{year}")) or "—" for year in (2026, 2027, 2028)))],
+        [p("План " + " / ".join(map(str, PLAN_YEARS)), small_bold), p(" / ".join(clean(measure.get(f"target_{year}")) or "—" for year in PLAN_YEARS))],
         [p("Ручні закриття", small_bold), p(", ".join(closed_periods or []) or "—")],
     ]
     passport = Table(passport_rows, colWidths=[45 * mm, 132 * mm], repeatRows=0)

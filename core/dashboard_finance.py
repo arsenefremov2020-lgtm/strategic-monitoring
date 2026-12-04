@@ -46,16 +46,16 @@ def classify_finance_sources(row: pd.Series | dict[str, Any]) -> list[str]:
     kpkvk = clean(row.get("budget_kpkvk", row.get("kpkvk", "")))
     has_state_plan = _has_numeric_or_text(
         "plan_bln", "_finance_plan_bln",
-        "budget_2026_approved", "budget_2027_forecast", "budget_2028_forecast",
-        "budget_2026", "budget_2027", "budget_2028",
+        "budget_2026_approved", "budget_2027_forecast", "budget_2028_forecast", "budget_2029_forecast",
+        "budget_2026", "budget_2027", "budget_2028", "budget_2029",
     )
     if kpkvk or has_state_plan:
         categories.append(SOURCE_STATE)
 
     other_raw = clean(row.get("other_source", row.get("_finance_other_source", "")))
     has_other_plan = _has_numeric_or_text(
-        "other_2026_plan", "other_2027_forecast", "other_2028_forecast",
-        "other_2026", "other_2027", "other_2028",
+        "other_2026_plan", "other_2027_forecast", "other_2028_forecast", "other_2029_forecast",
+        "other_2026", "other_2027", "other_2028", "other_2029",
     )
     other = other_raw.casefold()
     if other or has_other_plan:

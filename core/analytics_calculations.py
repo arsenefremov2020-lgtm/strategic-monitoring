@@ -19,7 +19,7 @@ from typing import Any, Callable, Iterable
 
 import pandas as pd
 
-from core.deputies import DEPUTY_MINISTER_BY_SSP
+from core.deputies import get_deputies_by_ssp
 from core.periods import quarter_to_number
 from core.dashboard_breakdowns import (
     build_period_results,
@@ -185,7 +185,7 @@ def build_analytics_result_context(results, selected_ssp, selected_deputies, sel
 
     base_results = rebuild_filtered_results(results, row_filter)
     if selected_deputies:
-        wanted_ssp = [str(k) for k, v in DEPUTY_MINISTER_BY_SSP.items() if str(v) in set(map(str, selected_deputies))]
+        wanted_ssp = [str(k) for k, v in get_deputies_by_ssp().items() if str(v) in set(map(str, selected_deputies))]
         base_results = filter_results_by_ssp(base_results, wanted_ssp)
     display_results = filter_results_by_ssp(base_results, selected_ssp) if selected_ssp else base_results
     return base_results, display_results

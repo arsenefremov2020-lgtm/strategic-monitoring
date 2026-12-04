@@ -1,13 +1,13 @@
-"""Centralized mapping of SSP indices to Deputy Ministers.
-
-The mapping is intentionally code-based because the current Excel source does not
-contain a reliable Deputy Minister field.
-"""
+"""Resolve Deputy Ministers from the strategic workbook’s SSP distribution."""
 
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import Iterable
+
+from core.excel_loader import read_excel_sheet
+from core.text_utils import raw_value
 
 DEPUTY_MINISTER_BY_SSP: dict[str, str] = {
     "20": "ПИВОВАРОВ Андрій Андрійович",
@@ -80,9 +80,36 @@ def split_department_indices(value: object) -> list[str]:
     return re.findall(r"\b\d{2}\b", text)
 
 
+@lru_cache(maxsize=1)
+def _load_deputies_by_ssp() -> dict[str, str] | None:
+    """Read the distribution sheet even when it is hidden in Excel."""
+    try:
+        source = read_excel_sheet(sheet_name="Розподіл - ЗММіністр")
+    except (ValueError, FileNotFoundError):
+        # Older workbooks and offline callers predate the distribution sheet.
+        return None
+
+    mapping = {}
+    for department, deputy in source.iloc[:, :2].itertuples(index=False, name=None):
+        indices = split_department_indices(department)
+        if indices:
+            mapping[indices[0]] = raw_value(deputy)
+    if not mapping:
+        raise ValueError("Вкладка «Розподіл - ЗММіністр» не містить розподілу за ССП.")
+    return mapping
+
+
+def get_deputies_by_ssp() -> dict[str, str]:
+    return _load_deputies_by_ssp() or DEPUTY_MINISTER_BY_SSP
+
+
+def clear_deputies_cache() -> None:
+    _load_deputies_by_ssp.cache_clear()
+
+
 def get_deputy_for_ssp(ssp_index: object) -> str:
     """Return the Deputy Minister for a single SSP index."""
-    return DEPUTY_MINISTER_BY_SSP.get(str(ssp_index).strip(), "")
+    return get_deputies_by_ssp().get(str(ssp_index).strip(), "")
 
 
 def get_deputy_minister_by_main_ssp(value: object) -> str:

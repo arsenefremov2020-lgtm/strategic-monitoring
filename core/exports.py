@@ -1785,6 +1785,7 @@ def _write_matrix_sheet(
     search_query,
 ):
     import pandas as pd
+    from core.config import PLAN_YEARS
     from core.period_locks import is_period_locked
     from core.text_utils import strip_leading_code
 
@@ -1816,15 +1817,14 @@ def _write_matrix_sheet(
         {"key": "fact_2024", "kind": "orange", "year": "2024", "sub": "звіт"},
         {"key": "fact_2025", "kind": "orange", "year": "2025", "sub": "факт"},
     ]
-    for year in [2026, 2027, 2028]:
+    for year in PLAN_YEARS:
         columns.append({"key": f"target_{year}", "kind": "orange", "year": str(year), "sub": "цільовий орієнтир для заходів на рік"})
         if year in selected_years:
             for quarter in selected_quarters:
                 columns.append({"key": f"q_{year}_{quarter}", "kind": "orange", "single": f"{year} {q_label.get(quarter, quarter)}", "quarter": (year, quarter)})
 
-    # Роки 2029–2033 не мають окремих планових колонок у затвердженій матриці;
-    # їхні обрані квартальні зрізи ставимо після планового блоку 2028.
-    for year in [y for y in selected_years if y in {2029, 2030, 2031, 2032, 2033}]:
+    # Обрані квартальні зрізи 2030–2033 додаються після планових років.
+    for year in [y for y in selected_years if y in {2030, 2031, 2032, 2033}]:
         for quarter in selected_quarters:
             columns.append({"key": f"q_{year}_{quarter}", "kind": "orange", "single": f"{year} {q_label.get(quarter, quarter)}", "quarter": (year, quarter)})
 
@@ -1855,10 +1855,12 @@ def _write_matrix_sheet(
         {"key": "budget_2026_approved", "kind": "blue"},
         {"key": "budget_2027_forecast", "kind": "blue"},
         {"key": "budget_2028_forecast", "kind": "blue"},
+        {"key": "budget_2029_forecast", "kind": "blue"},
         {"key": "other_source", "kind": "blue"},
         {"key": "other_2026_plan", "kind": "blue"},
         {"key": "other_2027_forecast", "kind": "blue"},
         {"key": "other_2028_forecast", "kind": "blue"},
+        {"key": "other_2029_forecast", "kind": "blue"},
     ]
 
     last_col = len(columns) - 1
@@ -1887,12 +1889,12 @@ def _write_matrix_sheet(
     ws.write(4, resp_idx, "Головний виконавець", header_blue)
     ws.write(4, resp_idx + 1, "Співвиконавець", header_blue)
 
-    ws.merge_range(2, finance_idx, 2, finance_idx + 7, "Фінансування", header_blue)
-    ws.merge_range(3, finance_idx, 3, finance_idx + 3, "Державний бюджет України", header_blue)
-    ws.merge_range(3, finance_idx + 4, 3, finance_idx + 7, "Інші джерела", header_blue)
+    ws.merge_range(2, finance_idx, 2, finance_idx + 9, "Фінансування", header_blue)
+    ws.merge_range(3, finance_idx, 3, finance_idx + 4, "Державний бюджет України", header_blue)
+    ws.merge_range(3, finance_idx + 5, 3, finance_idx + 9, "Інші джерела", header_blue)
     finance_headers = [
-        "КПКВК", "2026 затверджено, млрд грн", "2027 прогноз, млрд грн", "2028 прогноз, млрд грн",
-        "Джерело (МТД, кошти партнерів, інші небюджетні джерела)", "2026 план", "2027 прогноз", "2028 прогноз",
+        "КПКВК", "2026 затверджено, млрд грн", "2027 прогноз, млрд грн", "2028 прогноз, млрд грн", "2029 прогноз, млрд грн",
+        "Джерело (МТД, кошти партнерів, інші небюджетні джерела)", "2026 план", "2027 прогноз", "2028 прогноз", "2029 прогноз, млрд грн",
     ]
     for offset, label in enumerate(finance_headers):
         ws.write(4, finance_idx + offset, label, header_blue)
@@ -1972,7 +1974,7 @@ def _write_matrix_sheet(
                 elif key in source:
                     values[key] = _export_clean(source.get(key))
             if row_type == "indicator":
-                for key, year in [("base_2021", 2021), ("fact_2024", 2024), ("fact_2025", 2025), ("target_2026", 2026), ("target_2027", 2027), ("target_2028", 2028)]:
+                for key, year in [("base_2021", 2021), ("fact_2024", 2024), ("fact_2025", 2025), ("target_2026", 2026), ("target_2027", 2027), ("target_2028", 2028), ("target_2029", 2029)]:
                     current = _export_clean(values.get(key))
                     if current.lower() in {"x", "х"}:
                         latest = _indicator_latest_value(indicator_monitoring_df, source, year)

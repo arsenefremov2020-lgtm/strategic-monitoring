@@ -6,9 +6,9 @@ import pandas as pd
 import streamlit as st
 from core.data_types import prepare_monitoring_payload
 from core.db import get_supabase_client
-from core.deputies import DEPUTY_MINISTER_BY_SSP
+from core.deputies import get_deputy_for_ssp
 from core.ui import load_css, render_readonly_table
-from core.config import FILE_PATH, SHEET_NAME
+from core.config import FILE_PATH, PLAN_YEARS, SHEET_NAME
 from core.excel_loader import read_excel_sheet
 from core.filters import get_source_options
 from config.npa_documents import CANONICAL_NPA_DOCUMENTS, normalize_for_match
@@ -649,9 +649,6 @@ def extract_ssp_index(value):
     return match.group(0) if match else ""
 
 
-def get_deputy_for_ssp(ssp_index):
-    return DEPUTY_MINISTER_BY_SSP.get(str(ssp_index), "")
-
 
 
 
@@ -985,7 +982,7 @@ if submission_mode == "indicators":
             ind_ssp_index = ""
             st.warning("Для цього користувача не визначено доступний індекс ССП.")
     with ic2:
-        ind_year = st.selectbox("Рік", [2026, 2027, 2028], index=0, key="ind_year_filter")
+        ind_year = st.selectbox("Рік", list(PLAN_YEARS), index=0, key="ind_year_filter")
     with ic3:
         ind_as_of = st.date_input("Станом на дату", key="ind_as_of_date")
     with ic4:

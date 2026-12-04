@@ -6,6 +6,7 @@ import re
 from html import escape
 
 import pandas as pd
+from core.config import PLAN_YEARS
 import streamlit as st
 
 from core.page_setup import page_setup, render_footer
@@ -25,7 +26,7 @@ from config.npa_documents import (
 )
 
 PAGE_KEY = "Фільтр за документом"
-YEAR_OPTIONS = [2026, 2027, 2028]
+YEAR_OPTIONS = list(PLAN_YEARS)
 QUARTERS = ["I", "II", "III", "IV"]
 HISTORICAL_COLUMNS = [
     ("2021 базовий рівень (факт)", "base_2021"),

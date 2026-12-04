@@ -6,6 +6,7 @@ from html import escape
 
 import pandas as pd
 import plotly.express as px
+from core.config import PLAN_YEARS
 import streamlit as st
 from docx import Document
 from docx.shared import Pt, Inches
@@ -13,7 +14,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 
 from core.period_locks import apply_locked_status
 from core.db import fetch_all
-from core.deputies import DEPUTY_MINISTER_BY_SSP
+from core.deputies import get_deputies_by_ssp
 from core.ui import render_readonly_table
 from core import exports as core_exports
 from core.exports import fig_png_bytes
@@ -228,7 +229,7 @@ header[data-testid="stHeader"] {
 )
 
 QUARTERS = ["I", "II", "III", "IV"]
-YEAR_OPTIONS = [2026, 2027, 2028]
+YEAR_OPTIONS = list(PLAN_YEARS)
 
 
 def raw_value(value):
@@ -311,7 +312,7 @@ def base_measures(strat_df):
     measures["start_num"] = measures.get("start_period", pd.Series(index=measures.index)).apply(parse_period)
     measures["end_num"] = measures.get("end_period", pd.Series(index=measures.index)).apply(parse_period)
     measures["ssp_index"] = measures.get("resp_main", pd.Series("", index=measures.index)).apply(extract_ssp_index)
-    measures["deputy_minister"] = measures["ssp_index"].map(DEPUTY_MINISTER_BY_SSP).fillna("")
+    measures["deputy_minister"] = measures["ssp_index"].map(get_deputies_by_ssp()).fillna("")
     return measures
 
 
@@ -724,7 +725,7 @@ mio_financing = pd.DataFrame()
 mio_filter_limited = False
 try:
     _mio_years = [int(y) for y in selected_years if int(y) in (2026, 2027, 2028)]
-    _mio_outputs = mio_shared.build_mio_analytics(strat_df, mio_requests_df, _mio_years or [2026])
+    _mio_outputs = mio_shared.build_mio_analytics(strat_df, mio_requests_df, _mio_years) if _mio_years else {}
     _all_mio_goals = _mio_outputs.get("goals", pd.DataFrame()).copy()
     _all_mio_goal_tasks = _mio_outputs.get("goals_tasks", pd.DataFrame()).copy()
     _all_mio_measures = _mio_outputs.get("measures", pd.DataFrame()).copy()

@@ -15,7 +15,7 @@ from core.db import fetch_all, get_supabase_client
 from core.errors import log_cosmetic_error, show_incident, show_warning
 from core.ui import load_css, prepare_human_log_table, render_readonly_table, render_request_timeline
 from core.notifications import render_notifications_panel
-from core.config import FILE_PATH, SHEET_NAME
+from core.config import FILE_PATH, PLAN_YEARS, SHEET_NAME
 from core.excel_loader import read_excel_sheet
 from datetime import datetime, timezone
 from core.page_setup import page_setup, render_footer
@@ -3562,7 +3562,7 @@ if admin_work_mode == "Ручне закриття заходів":
             _co_end = clean(_co_measure_row.get("end_date_plan")) or "—"
             _co_target_items = [
                 f"{year}: {clean(_co_measure_row.get(f'target_{year}'))}"
-                for year in (2026, 2027, 2028)
+                for year in PLAN_YEARS
                 if clean(_co_measure_row.get(f"target_{year}"))
             ]
             _co_targets_label = " · ".join(_co_target_items) or "—"

@@ -6,6 +6,7 @@ from core.timeutils import now_kyiv
 from core.db import get_supabase_client, fetch_all
 from core.page_setup import page_setup, render_footer
 from core.strategic_data import load_strat_matrix as core_load_strat_matrix
+from core.config import PLAN_YEARS
 from core import monitoring_data
 from core import statuses as core_statuses
 from core import dashboard_periods as dashboard_periods_v2
@@ -1494,7 +1495,7 @@ measures_all["strategic_goal"] = measures_all["goal_code"].map(
 )
 measures_all = add_deputy_by_ssp_column(measures_all)
 
-years_options = [2026, 2027, 2028]
+years_options = list(PLAN_YEARS)
 quarters_options = ["I", "II", "III", "IV"]
 
 department_indices_options = sorted(

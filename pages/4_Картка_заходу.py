@@ -30,7 +30,7 @@ from core.access import (
     is_super_admin_user,
 )
 from core.closeouts import append_confirmed_closeout_facts, load_manual_closeouts
-from core.config import FILE_PATH
+from core.config import FILE_PATH, PLAN_YEARS
 from core.dashboard_execution import to_number
 from core.dashboard_filters import main_ssp_deputy
 from core.db import fetch_all
@@ -581,7 +581,7 @@ default_year = int(default_year)
 default_quarter = quarter_to_roman(default_quarter)
 quarter_options = ["I", "II", "III", "IV"]
 
-year_options = {2026, 2027, 2028, default_year}
+year_options = {*PLAN_YEARS, default_year}
 if not requests_df.empty and "year" in requests_df.columns:
     for value in requests_df["year"].tolist():
         try:
@@ -947,9 +947,9 @@ start_period_display = get_period_label(selected_measure.get("measure_start_date
 end_period_display = get_period_label(selected_measure.get("measure_end_date", selected_measure.get("end_period", "")))
 
 plan_chips = []
-for y in [2026, 2027, 2028]:
+for y in PLAN_YEARS:
     target = clean(selected_measure.get(f"target_{y}", ""))
-    if target and not (y == 2028 and target.casefold() in {"x", "х"}):
+    if target and target.casefold() not in {"x", "х"}:
         plan_chips.append(f'<div class="plan-chip"><div class="plan-chip-year">{y}</div><div class="plan-chip-val">{escape(target)}</div></div>')
 
 render_html(f"""

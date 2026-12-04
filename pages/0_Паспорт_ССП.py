@@ -13,6 +13,7 @@ import re
 from datetime import datetime, timezone
 
 import pandas as pd
+from core.config import PLAN_YEARS
 import streamlit as st
 
 from core.page_setup import page_setup, render_footer
@@ -129,7 +130,7 @@ if not available_ssp:
 # ------------------------------------------------------------
 
 _now = datetime.now(timezone.utc)
-_years = ["2026", "2027", "2028"]
+_years = [str(year) for year in PLAN_YEARS]
 
 with st.container():
     c1, c2 = st.columns([2, 1])

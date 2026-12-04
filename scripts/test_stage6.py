@@ -11,6 +11,7 @@ from pathlib import Path
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
+import importlib.util
 import sys
 import types
 if str(ROOT) not in sys.path:
@@ -21,8 +22,14 @@ core_db = types.ModuleType("core.db")
 core_db.fetch_all = lambda *args, **kwargs: []
 core_strategic = types.ModuleType("core.strategic_data")
 core_strategic.load_strat_matrix = lambda: pd.DataFrame()
+from core.text_utils import raw_value
+core_strategic.raw_value = raw_value
 sys.modules.setdefault("core.db", core_db)
 sys.modules.setdefault("core.strategic_data", core_strategic)
+if "streamlit" not in sys.modules and importlib.util.find_spec("streamlit") is None:
+    streamlit = types.ModuleType("streamlit")
+    streamlit.cache_data = lambda **_kwargs: lambda function: function
+    sys.modules["streamlit"] = streamlit
 
 from core.archive import (  # noqa: E402
     build_mio_snapshot,
@@ -80,7 +87,7 @@ def main() -> int:
         }
     ]
     detail, summary = build_mio_snapshot(strat, requests)
-    check(len(detail) == 3 and len(summary) == 3, "МіО архіву містить усі три роки та підсумки ССП")
+    check(len(detail) == 4 and len(summary) == 4, "МіО архіву містить усі чотири роки та підсумки ССП")
     check(detail[0]["Факт · I кв"] == 25, "МіО архіву фіксує фактичне квартальне значення")
 
     # 3. Усі три формати експорту містять архівну позначку.

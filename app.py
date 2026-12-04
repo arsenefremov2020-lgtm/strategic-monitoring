@@ -5,7 +5,7 @@ from html import escape
 import pandas as pd
 import streamlit as st
 from core.db import get_supabase_client
-from core.config import ANNOUNCEMENT
+from core.config import ANNOUNCEMENT, PLAN_YEARS
 from core.page_setup import page_setup, render_footer
 from core.text_utils import (
     raw_value, clean_value, strip_leading_code,
@@ -1253,7 +1253,7 @@ def render_measure_table(measures, monitoring_df, quarter_data, selected_years, 
             <th class="col-year" rowspan="3">2025<br><span style='font-size:11px;color:#61708A;'>факт</span></th>
     """
 
-    for year in [2026, 2027, 2028]:
+    for year in PLAN_YEARS:
         html += f"<th class='col-year' rowspan='3'>{year}<br><span style='font-size:11px;color:#61708A;'>цільовий орієнтир для заходів на рік</span></th>"
 
         year_quarters = [label for y, _, label in quarter_columns if int(y) == year]
@@ -1268,25 +1268,27 @@ def render_measure_table(measures, monitoring_df, quarter_data, selected_years, 
             <th class="col-year" rowspan="3">Період дії заходу в межах планового періоду, років</th>
             <th class="col-year" rowspan="3">Початкова дата</th>
             <th class="col-year" rowspan="3">Кінцева дата</th>
-            <th class="col-budget" colspan="8">Фінансування</th>
+            <th class="col-budget" colspan="10">Фінансування</th>
         </tr>
         <tr>
             <th class="col-long" rowspan="2">Глобальний рівень</th>
             <th class="col-long" rowspan="2">Національний рівень</th>
             <th class="col-resp" rowspan="2">Головний</th>
             <th class="col-resp" rowspan="2">Співвиконавець</th>
-            <th class="col-budget" colspan="4">Державний бюджет України</th>
-            <th class="col-budget" colspan="4">Інші джерела</th>
+            <th class="col-budget" colspan="5">Державний бюджет України</th>
+            <th class="col-budget" colspan="5">Інші джерела</th>
         </tr>
         <tr>
             <th class="col-budget">КПКВК</th>
             <th class="col-budget">2026<br><span style='font-size:11px;color:#61708A;'>затверджено, млрд грн</span></th>
             <th class="col-budget">2027<br><span style='font-size:11px;color:#61708A;'>прогноз, млрд грн</span></th>
             <th class="col-budget">2028<br><span style='font-size:11px;color:#61708A;'>прогноз, млрд грн</span></th>
+            <th class="col-budget">2029<br><span style='font-size:11px;color:#61708A;'>прогноз, млрд грн</span></th>
             <th class="col-budget-source">Джерело<br><span style='font-size:11px;color:#61708A;'>МТД, кошти партнерів, інші небюджетні джерела</span></th>
             <th class="col-budget">2026<br><span style='font-size:11px;color:#61708A;'>план</span></th>
             <th class="col-budget">2027<br><span style='font-size:11px;color:#61708A;'>прогноз</span></th>
             <th class="col-budget">2028<br><span style='font-size:11px;color:#61708A;'>прогноз</span></th>
+            <th class="col-budget">2029<br><span style='font-size:11px;color:#61708A;'>прогноз, млрд грн</span></th>
         </tr>
     </thead>
     <tbody>
@@ -1308,7 +1310,7 @@ def render_measure_table(measures, monitoring_df, quarter_data, selected_years, 
         html += f"<td class='col-year'>{make_cell(measure.get('fact_2024', ''), 'nowrap')}</td>"
         html += f"<td class='col-year'>{make_cell(measure.get('fact_2025', ''), 'nowrap')}</td>"
 
-        for year in [2026, 2027, 2028]:
+        for year in PLAN_YEARS:
             html += f"<td class='col-year'>{make_cell(measure.get(f'target_{year}', ''), 'nowrap')}</td>"
 
             year_quarters = [(y, q, label) for y, q, label in quarter_columns if int(y) == year]
@@ -1353,10 +1355,12 @@ def render_measure_table(measures, monitoring_df, quarter_data, selected_years, 
         html += f"<td class='col-budget'>{make_cell(measure.get('budget_2026_approved', ''), 'nowrap')}</td>"
         html += f"<td class='col-budget'>{make_cell(measure.get('budget_2027_forecast', ''), 'nowrap')}</td>"
         html += f"<td class='col-budget'>{make_cell(measure.get('budget_2028_forecast', ''), 'nowrap')}</td>"
+        html += f"<td class='col-budget'>{make_cell(measure.get('budget_2029_forecast', ''), 'nowrap')}</td>"
         html += f"<td class='col-budget-source'>{make_cell(measure.get('other_source', ''), 'fixed')}</td>"
         html += f"<td class='col-budget'>{make_cell(measure.get('other_2026_plan', ''), 'nowrap')}</td>"
         html += f"<td class='col-budget'>{make_cell(measure.get('other_2027_forecast', ''), 'nowrap')}</td>"
         html += f"<td class='col-budget'>{make_cell(measure.get('other_2028_forecast', ''), 'nowrap')}</td>"
+        html += f"<td class='col-budget'>{make_cell(measure.get('other_2029_forecast', ''), 'nowrap')}</td>"
         html += "</tr>"
 
     html += "</tbody></table></div>"
@@ -1535,7 +1539,7 @@ st.markdown(
 st.markdown(
     f"""
     <div class="header-box">
-        <div class="header-title">Стратегічний план Мінекономіки на 2026-2028 роки</div>
+        <div class="header-title">Стратегічний план Мінекономіки на 2026–2029 роки</div>
         <div class="header-subtitle">
             Інтерактивна демо-версія системи моніторингу, аналізу та оцінки виконання заходів і прогресу досягнення завдань та стратегічних цілей
         </div>

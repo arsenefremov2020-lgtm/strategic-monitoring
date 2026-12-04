@@ -15,6 +15,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from config.npa_documents import normalize_for_match
+from core.config import PLAN_YEARS
 
 PAGE = ROOT / "pages" / "8_Фільтр_за_документом.py"
 HOME = ROOT / "app.py"
@@ -33,6 +34,7 @@ def _helper_namespace(read_excel_sheet=None):
         "read_excel_sheet": read_excel_sheet or (lambda **kwargs: pd.DataFrame()),
         "strip_leading_code": lambda name, code: str(name).replace(str(code), "", 1).strip(" ."),
         "CANONICAL_NPA_DOCUMENTS": [],
+        "PLAN_YEARS": PLAN_YEARS,
     }
     for node in TREE.body:
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
@@ -159,7 +161,8 @@ def test_shared_v3_is_the_only_execution_source():
 
 
 def test_year_selector_and_no_quarter_selector():
-    assert "YEAR_OPTIONS = [2026, 2027, 2028]" in SRC
+    assert "YEAR_OPTIONS = list(PLAN_YEARS)" in SRC
+    assert 2029 in PLAN_YEARS
     assert 'st.selectbox("Рік", YEAR_OPTIONS' in SRC
     assert "st.multiselect(\"Квартал\"" not in SRC
 

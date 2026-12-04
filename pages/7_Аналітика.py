@@ -12,7 +12,7 @@ from docx import Document
 from docx.shared import Pt, Inches
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 
-from core.period_locks import apply_locked_status
+from core.period_locks import exclude_locked_periods
 from core.db import fetch_all
 from core.deputies import get_deputies_by_ssp
 from core.ui import render_readonly_table
@@ -681,14 +681,14 @@ selected_ssp = list(applied.get("ssp",[]) or []); selected_deputies = list(appli
 selected_goal_labels = list(applied.get("goals",[]) or []); selected_task_labels = list(applied.get("tasks",[]) or []); selected_products = list(applied.get("product_types",[]) or [])
 selected_goals = [code for code,label in goal_options.items() if label in selected_goal_labels]; selected_tasks = [code for code,label in task_options.items() if label in selected_task_labels]
 
-if not mio_requests_df.empty: mio_requests_df = apply_locked_status(mio_requests_df, status_col="status")
+mio_requests_df = exclude_locked_periods(mio_requests_df)
 if data_mode == operational.MODE_OPERATIONAL:
     targets = operational.build_target_map(strat_df)
     if not requests_df.empty: requests_df, _ = operational.apply_operational_mode(requests_df, targets)
     if not mio_requests_df.empty:
-        mio_requests_df, _ = operational.apply_operational_mode(mio_requests_df, targets); mio_requests_df = apply_locked_status(mio_requests_df, status_col="status")
+        mio_requests_df, _ = operational.apply_operational_mode(mio_requests_df, targets)
 requests_df = ensure_request_columns(append_confirmed_closeout_facts(requests_df))
-mio_requests_df = append_confirmed_closeout_facts(mio_requests_df, include_incomplete=False)
+mio_requests_df = exclude_locked_periods(append_confirmed_closeout_facts(mio_requests_df, include_incomplete=False))
 
 base_results, _ = analytics_calculations.prepare_analysis_context(strat_df, requests_df, selected_years, selected_quarters)
 ssp_base_results, period_results = analytics_calculations.build_analytics_result_context(base_results, selected_ssp, selected_deputies, selected_goals, selected_tasks, selected_products)
@@ -724,7 +724,7 @@ mio_measure_evaluation = pd.DataFrame()
 mio_financing = pd.DataFrame()
 mio_filter_limited = False
 try:
-    _mio_years = [int(y) for y in selected_years if int(y) in (2026, 2027, 2028)]
+    _mio_years = [int(y) for y in selected_years if int(y) in PLAN_YEARS]
     _mio_outputs = mio_shared.build_mio_analytics(strat_df, mio_requests_df, _mio_years) if _mio_years else {}
     _all_mio_goals = _mio_outputs.get("goals", pd.DataFrame()).copy()
     _all_mio_goal_tasks = _mio_outputs.get("goals_tasks", pd.DataFrame()).copy()
@@ -754,7 +754,7 @@ try:
             _goal_prefixes = tuple(str(x) for x in selected_goals)
             mio_goal_task_evaluation = mio_goal_task_evaluation[
                 mio_goal_task_evaluation["Код"].astype(str).apply(
-                    lambda x: any(x == g or x.startswith(g + ".") for g in _goal_prefixes)
+                    lambda x: any(x == g or x.startswith(g.rstrip(".") + ".") for g in _goal_prefixes)
                 )
             ].copy()
         if selected_tasks and "Код" in mio_goal_task_evaluation.columns:
@@ -824,7 +824,8 @@ st.markdown(
 )
 
 if not mio_goal_evaluation.empty:
-    mio_year=max([int(y) for y in selected_years if int(y) in (2026,2027,2028)] or [2026]); summary=mio_shared.summarize_integral_goals(mio_goal_evaluation,mio_year)
+    mio_year = max(_mio_years)
+    summary = mio_shared.summarize_integral_goals(mio_goal_evaluation, mio_year)
     st.markdown(f'''<div class="mio-summary-box"><div class="mio-summary-title">Оцінка МіО · {mio_year}</div><div class="mio-summary-grid">
 <div class="mio-mini"><span>Інтегральна оцінка</span><b>{format_pct(summary.average_integral)}</b></div>
 <div class="mio-mini"><span>Виконання заходів</span><b>{format_pct(summary.average_measure_execution)}</b></div>

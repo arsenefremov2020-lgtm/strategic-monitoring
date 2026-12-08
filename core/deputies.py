@@ -129,7 +129,27 @@ def add_deputy_by_ssp_column(df, department_col: str = "department", output_col:
     return data
 
 
+UNASSIGNED_DEPUTY = "Заступника не визначено"
+
+
+def deputy_names(value: object) -> set[str]:
+    """Return individual assignees from a cell that may contain joint supervision."""
+    return {name.strip() for name in raw_value(value).split("/") if name.strip()}
+
+
+def deputy_options(values: Iterable[object]) -> list[str]:
+    """Show each deputy separately and retain the option for unassigned measures."""
+    options = set()
+    for value in values:
+        options.update(deputy_names(value) or {UNASSIGNED_DEPUTY})
+    return sorted(options)
+
+
+def matches_deputies(value: object, selected: Iterable[object]) -> bool:
+    assigned = deputy_names(value) or {UNASSIGNED_DEPUTY}
+    return any(assigned & deputy_names(option) for option in selected)
+
+
 def unique_deputies(indices: Iterable[object]) -> list[str]:
     """Return sorted unique Deputy Ministers for a collection of SSP indices."""
-    values = {get_deputy_for_ssp(i) for i in indices}
-    return sorted(v for v in values if v)
+    return sorted({name for index in indices for name in deputy_names(get_deputy_for_ssp(index))})

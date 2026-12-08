@@ -19,10 +19,11 @@ from typing import Any, Callable, Iterable
 
 import pandas as pd
 
-from core.deputies import get_deputies_by_ssp
+from core.deputies import get_deputy_for_ssp, matches_deputies
 from core.periods import quarter_to_number
 from core.dashboard_breakdowns import (
     build_period_results,
+    canonical_ssp_ownership,
     dynamics_frame,
     ssp_summary,
     ssp_period_frame,
@@ -185,8 +186,15 @@ def build_analytics_result_context(results, selected_ssp, selected_deputies, sel
 
     base_results = rebuild_filtered_results(results, row_filter)
     if selected_deputies:
-        wanted_ssp = [str(k) for k, v in get_deputies_by_ssp().items() if str(v) in set(map(str, selected_deputies))]
-        base_results = filter_results_by_ssp(base_results, wanted_ssp)
+        owners = set(canonical_ssp_ownership(base_results).values())
+        wanted_ssp = [
+            index for index in owners
+            if matches_deputies(get_deputy_for_ssp(index), selected_deputies)
+        ]
+        if wanted_ssp:
+            base_results = filter_results_by_ssp(base_results, wanted_ssp)
+        else:
+            base_results = rebuild_filtered_results(base_results, lambda snap: snap.iloc[:0])
     display_results = filter_results_by_ssp(base_results, selected_ssp) if selected_ssp else base_results
     return base_results, display_results
 

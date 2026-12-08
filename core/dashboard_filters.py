@@ -8,9 +8,7 @@ import pandas as pd
 
 from core.dashboard_finance import classify_finance_sources
 from core.dashboard_periods import clean
-from core.deputies import get_deputy_for_ssp
-
-UNASSIGNED_DEPUTY = "Заступника не визначено"
+from core.deputies import UNASSIGNED_DEPUTY, get_deputy_for_ssp, matches_deputies
 
 
 def split_ssp(value: Any) -> set[str]:
@@ -80,7 +78,7 @@ def filter_measures(
 
     wanted_deputies = {clean(v) for v in (deputies or []) if clean(v)}
     if wanted_deputies:
-        data = data[data.apply(lambda row: main_ssp_deputy(row) in wanted_deputies, axis=1)].copy()
+        data = data[data.apply(lambda row: matches_deputies(main_ssp_deputy(row), wanted_deputies), axis=1)].copy()
 
     wanted_sources = {clean(v) for v in (sources or []) if clean(v)}
     if wanted_sources:

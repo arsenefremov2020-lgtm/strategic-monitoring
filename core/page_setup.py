@@ -32,15 +32,7 @@ _LOGO_B64 = (
 
 
 def _render_sidebar_logo() -> None:
-    """Логотип Мінекономіки як перший елемент усередині бічної панелі.
-
-    Свідомо НЕ використовуємо st.logo(): він кладе зображення у верхню
-    службову смужку з фіксованим маленьким розміром, і його не можна
-    розтягнути на всю ширину панелі. Тут логотип малюється власною
-    розміткою прямо в тіло sidebar, тому автоматично:
-      • займає всю ширину панелі й розтягується разом із нею;
-      • зникає разом із панеллю, коли її згорнуто (він фізично всередині).
-    """
+    """Show the symbol from the existing brand image inside the sidebar."""
     st.sidebar.markdown(
         '<div data-mineco-logo="true">'
         f'<img src="data:image/png;base64,{_LOGO_B64}" alt="Мінекономіки" />'
@@ -137,8 +129,8 @@ def _hide_streamlit_fixed_chrome() -> None:
         /*
          * Логотип Мінекономіки всередині бічної панелі.
          * Малюється власною розміткою (_render_sidebar_logo) як перший
-         * елемент sidebar, тому розтягується на всю ширину панелі й
-         * зникає разом із нею. Ховаємо старий слот st.logo у верхній
+         * елемент sidebar, тому зникає разом із панеллю.
+         * Ховаємо старий слот st.logo у верхній
          * смужці, щоб логотип не дублювався.
          */
         [data-testid="stSidebarHeader"] [data-testid="stLogo"],
@@ -150,18 +142,21 @@ def _hide_streamlit_fixed_chrome() -> None:
 
         section[data-testid="stSidebar"] div[data-mineco-logo="true"] {
             box-sizing: border-box !important;
-            width: 100% !important;
-            margin: 0 0 8px 0 !important;
-            padding: 0 !important;
+            position: relative;
+            width: 62px;
+            aspect-ratio: 171 / 137;
+            overflow: hidden;
+            margin: 0 0 8px;
         }
 
+        /* The symbol occupies x=50–220, y=70–206 in the 849px brand image. */
         section[data-testid="stSidebar"] div[data-mineco-logo="true"] img {
-            display: block !important;
-            width: 100% !important;
+            position: absolute;
+            top: -51.095%;
+            left: -29.240%;
+            width: 496.491% !important;
+            max-width: none !important;
             height: auto !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            object-fit: contain !important;
         }
 
         /*

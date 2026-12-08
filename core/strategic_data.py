@@ -7,7 +7,7 @@ import streamlit as st
 
 from core.config import FILE_PATH, SHEET_NAME
 from core.excel_loader import read_excel_sheet
-from core.deputies import get_deputy_minister_by_main_ssp
+from core.deputies import get_deputy_minister_by_main_ssp, matches_deputies
 from core.text_utils import (  # noqa: F401 — реекспорт для сумісності
     raw_value,
     clean_value,
@@ -188,3 +188,21 @@ def measure_name_by_code(strat_df) -> dict:
         if code and code not in result:
             result[code] = raw_value(m.get("name"))
     return result
+
+
+def plan_for_deputies(plan: pd.DataFrame, selected: list[str]) -> pd.DataFrame:
+    """Keep matching measures and the goal/task branches they belong to."""
+    if not selected or plan.empty:
+        return plan
+    measure_rows = plan["object_type"].eq("measure")
+    measures = plan.loc[measure_rows]
+    matching = measures[measures["deputy_minister_raw"].map(
+        lambda value: matches_deputies(value, selected)
+    )]
+    goal_rows = plan["object_type"].isin(["goal", "goal_indicator"])
+    task_rows = plan["object_type"].isin(["task", "task_indicator"])
+    return plan[
+        (measure_rows & plan["code"].isin(matching["code"]))
+        | (goal_rows & plan["parent_goal_code"].isin(matching["parent_goal_code"]))
+        | (task_rows & plan["parent_task_code"].isin(matching["parent_task_code"]))
+    ].copy()

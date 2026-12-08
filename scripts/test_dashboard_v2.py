@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -1161,6 +1162,26 @@ def test_stage1_v3_active_carry_and_missing_semantics():
     approx(over["execution_score"], 100)
 
 
+def test_home_quarter_filter_reads_current_matrix_period_labels():
+    import ast
+    from core import dashboard_periods
+    from core.periods import period_number
+
+    app_path = ROOT / "app.py"
+    tree = ast.parse(app_path.read_text())
+    fn = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+              and node.name == "is_active_in_any_selected_period")
+    namespace = {"dashboard_periods_v2": dashboard_periods, "period_number": period_number}
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), str(app_path), "exec"), namespace)
+    active = namespace[fn.name]
+    row = {"measure_start_date": "2 квартал 2026 року", "measure_end_date": "3 квартал 2026 року"}
+    assert not active(row, [2026], ["I"])
+    assert active(row, [2026], ["II"])
+    assert active(row, [2026], ["III"])
+    assert not active(row, [2026], ["IV"])
+    assert active(row, [2026, 2027], ["III", "IV"])
+
+
 def test_stage1_v3_main_ssp_and_deputy_semantics():
     """I/J/P: one measure belongs only to its main SSP and main-SSP deputy."""
     strat = pd.DataFrame([
@@ -1180,19 +1201,23 @@ def test_stage1_v3_main_ssp_and_deputy_semantics():
         {**measure("m38", 100), "resp_main": "ССП 38", "resp_co_1": "ССП 39"},
         {**measure("m39", 100), "resp_main": "ССП 39", "resp_co_1": "ССП 38"},
     ])
-    assert filter_measures(mapped, deputies=[deputy38])["code"].tolist() == ["m38"]
-    assert filter_measures(mapped, deputies=[deputy39])["code"].tolist() == ["m39"]
-    snap = build_quarter_snapshot(
-        mapped,
-        pd.DataFrame([
-            request("m38", 2, 60, rid=1),
-            request("m39", 2, 70, rid=2),
-        ]),
-        2026, "II", locked_periods=set(),
-    ).set_index("code")
-    assert snap.loc["m38", "main_ssp"] == "38"
-    assert snap.loc["m38", "deputy_minister_by_ssp"] == deputy38
-    assert snap.loc["m39", "deputy_minister_by_ssp"] == deputy39
+    joint = "Інший заступник"
+    with patch("core.deputies.get_deputies_by_ssp", return_value={"38": deputy38, "39": f"{deputy39} / {joint}"}):
+        assert filter_measures(mapped, deputies=[deputy38])["code"].tolist() == ["m38"]
+        assert filter_measures(mapped, deputies=[deputy39])["code"].tolist() == ["m39"]
+        assert filter_measures(mapped, deputies=[joint])["code"].tolist() == ["m39"]
+        assert filter_measures(mapped, deputies=[deputy39, joint])["code"].tolist() == ["m39"]
+        snap = build_quarter_snapshot(
+            mapped,
+            pd.DataFrame([
+                request("m38", 2, 60, rid=1),
+                request("m39", 2, 70, rid=2),
+            ]),
+            2026, "II", locked_periods=set(),
+        ).set_index("code")
+        assert snap.loc["m38", "main_ssp"] == "38"
+        assert snap.loc["m38", "deputy_minister_by_ssp"] == deputy38
+        assert snap.loc["m39", "deputy_minister_by_ssp"] == f"{deputy39} / {joint}"
 
 
 def test_stage1_v3_ssp_weights_and_contributions():
@@ -1387,7 +1412,6 @@ def test_stage1_correction_operational_kpi_detail_contract():
 
 def test_stage1_correction_canonical_ssp_ownership_across_range():
     """One code uses latest range ownership for all SSP/deputy multi-period aggregates."""
-    from core import deputies as deputies_module
     from core.dashboard_breakdowns import (
         build_period_results, deputy_summary, filter_results_by_ssp,
         ssp_portfolio_weights, ssp_summary,
@@ -1404,12 +1428,7 @@ def test_stage1_correction_canonical_ssp_ownership_across_range():
         (2026, "II"): {"strat_df": q2_strat, "requests_df": req, "locked_periods": set()},
     }
 
-    sentinel = object()
-    old1 = deputies_module.DEPUTY_MINISTER_BY_SSP.get("1", sentinel)
-    old2 = deputies_module.DEPUTY_MINISTER_BY_SSP.get("2", sentinel)
-    deputies_module.DEPUTY_MINISTER_BY_SSP["1"] = "Deputy One"
-    deputies_module.DEPUTY_MINISTER_BY_SSP["2"] = "Deputy Two"
-    try:
+    with patch("core.deputies.get_deputies_by_ssp", return_value={"1": "Deputy One", "2": "Deputy Two"}):
         base = build_period_results(
             q2_strat, req, [(2026, "I"), (2026, "II")],
             locked_periods=set(), period_sources=period_sources,
@@ -1433,15 +1452,6 @@ def test_stage1_correction_canonical_ssp_ownership_across_range():
         deputies = deputy_summary(base)
         assert deputies["deputy"].tolist() == ["Deputy Two"]
         approx(deputies.iloc[0]["average"], 40)
-    finally:
-        if old1 is sentinel:
-            deputies_module.DEPUTY_MINISTER_BY_SSP.pop("1", None)
-        else:
-            deputies_module.DEPUTY_MINISTER_BY_SSP["1"] = old1
-        if old2 is sentinel:
-            deputies_module.DEPUTY_MINISTER_BY_SSP.pop("2", None)
-        else:
-            deputies_module.DEPUTY_MINISTER_BY_SSP["2"] = old2
 
 
 def test_stage1_correction_missing_data_insight_contract():
@@ -1563,6 +1573,7 @@ def main():
         test_live_ui_data_regressions,
         test_feature_preservation_contracts,
         test_stage1_v3_active_carry_and_missing_semantics,
+        test_home_quarter_filter_reads_current_matrix_period_labels,
         test_stage1_v3_main_ssp_and_deputy_semantics,
         test_stage1_v3_ssp_weights_and_contributions,
         test_stage1_v3_matrix_requires_current_observation,

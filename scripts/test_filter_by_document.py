@@ -286,7 +286,7 @@ def test_dashboard_page_shell_and_reactive_filter_card():
         'class="header-card"',
         'class="header-title">Фільтр за документом</div>',
         'class="header-subtitle"',
-        'Міністерство економіки, довкілля та сільського господарства України',
+        'Міністерство економіки та довкілля України',
         'with st.container(key="npa_filter_panel")',
         'class="filter-title">Параметри відбору</div>',
         'class="filter-subtitle npa-filter-subtitle">Документ і період</div>',

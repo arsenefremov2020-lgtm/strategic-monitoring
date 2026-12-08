@@ -1,4 +1,5 @@
 import streamlit as st
+from core.deputies import deputy_options as build_deputy_options
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
@@ -1382,7 +1383,7 @@ def apply_safe_plotly_layout(fig, has_legend=True):
 st.markdown('<div class="ua-stripe"></div>', unsafe_allow_html=True)
 st.markdown("""
 <div class="ministry-label">
-🇺🇦 Міністерство економіки, довкілля та сільського господарства України
+🇺🇦 Міністерство економіки та довкілля України
 </div>
 """, unsafe_allow_html=True)
 
@@ -1468,7 +1469,7 @@ goal_name_map = goals_all.set_index("code")["name"].to_dict()
 task_name_map = tasks_all.set_index("code")["name"].to_dict()
 
 product_type_options = unique_clean_values(measures_all["product_type"])
-deputy_options = unique_clean_values(measures_all["deputy_minister_by_ssp"])
+deputy_options = build_deputy_options(measures_all["deputy_minister_by_ssp"])
 status_options = list(core_statuses.MODEL_STATUSES)
 kpkvk_options = sorted(
     [value for value in measures_all["budget_kpkvk"].unique() if value],
@@ -3093,7 +3094,7 @@ if presentation_mode:
         generated_at=_presentation_generated_at,
         applied_filters=_applied_filter_state,
         title={
-            "eyebrow": "🇺🇦 Міністерство економіки, довкілля та сільського господарства України",
+            "eyebrow": "🇺🇦 Міністерство економіки та довкілля України",
             "title": "Аналітичний дашборд результативності стратегічного плану",
             "subtitle": (
                 "Комплексна панель моніторингу та оцінювання стратегічних результатів — "

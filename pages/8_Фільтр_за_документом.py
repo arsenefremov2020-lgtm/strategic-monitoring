@@ -620,7 +620,7 @@ header[data-testid="stHeader"] {
 </style>
 <div class="ua-stripe"></div>
 <div class="ministry-label">
-🇺🇦 Міністерство економіки, довкілля та сільського господарства України
+🇺🇦 Міністерство економіки та довкілля України
 </div>
 <div class="header-card">
     <div class="header-main">

@@ -3048,7 +3048,7 @@ def _render_coordinator_summary(scope_df: pd.DataFrame) -> None:
 
 st.markdown('<div class="ua-line"></div>', unsafe_allow_html=True)
 st.markdown(
-    '<div class="ministry-label">🇺🇦 Міністерство економіки, довкілля та сільського господарства України</div>',
+    '<div class="ministry-label">🇺🇦 Міністерство економіки та довкілля України</div>',
     unsafe_allow_html=True
 )
 

@@ -826,7 +826,7 @@ st.markdown('<div class="ua-line"></div>', unsafe_allow_html=True)
 st.markdown(
     """
     <div class="ministry-label">
-    🇺🇦 Міністерство економіки, довкілля та сільського господарства України
+    🇺🇦 Міністерство економіки та довкілля України
     </div>
     """,
     unsafe_allow_html=True

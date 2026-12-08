@@ -505,7 +505,7 @@ render_html(f"""
     <div class="hero-subtitle">Короткий профіль одного заходу за єдиною методологією розрахунку: річне виконання, актуальність даних, прогнозна траєкторія та ризик.</div>
   </div>
   <div class="ministry-card">
-    <div class="ministry-title">Міністерство економіки, довкілля та сільського господарства України</div>
+    <div class="ministry-title">Міністерство економіки та довкілля України</div>
     <div class="ministry-line">Внутрішня система моніторингу стратегічного плану.</div>
     <div class="status-pill-wrap"><div class="status-pill">Картка заходу</div><div class="status-pill">Єдина методологія розрахунку</div><div class="status-pill">Оновлено: {now_kyiv().strftime('%d.%m.%Y %H:%M')}</div></div>
   </div>

@@ -8,6 +8,7 @@ import pandas as pd
 import plotly.express as px
 from core.config import PLAN_YEARS
 import streamlit as st
+from core.deputies import deputy_options as build_deputy_options
 from docx import Document
 from docx.shared import Pt, Inches
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -599,7 +600,7 @@ def create_docx_report(
 
 
 st.markdown('<div class="ua-line"></div>', unsafe_allow_html=True)
-st.markdown('<div class="ministry-label">🇺🇦 Міністерство економіки, довкілля та сільського господарства України</div>', unsafe_allow_html=True)
+st.markdown('<div class="ministry-label">🇺🇦 Міністерство економіки та довкілля України</div>', unsafe_allow_html=True)
 st.markdown('<div class="header-box"><div class="header-title">Аналітика</div><div class="header-subtitle">Автоматизований аналіз виконання Стратегічного плану, динаміки, структурних відхилень, результатів МіО та фінансової складової.</div></div>', unsafe_allow_html=True)
 
 strat_df = core_load_strat_matrix()
@@ -618,7 +619,7 @@ goal_rows = measures_all[["goal_code","strategic_goal"]].drop_duplicates().sort_
 goal_options = {raw_value(r["goal_code"]): f"{raw_value(r['goal_code'])} {raw_value(r['strategic_goal'])}" for _, r in goal_rows.iterrows() if raw_value(r["goal_code"])}
 task_rows = measures_all[["task_code","task_name"]].drop_duplicates().sort_values("task_code")
 task_options = {raw_value(r["task_code"]): f"{raw_value(r['task_code'])} {raw_value(r['task_name'])}" for _, r in task_rows.iterrows() if raw_value(r["task_code"])}
-deputy_options = sorted(x for x in measures_all["deputy_minister"].dropna().astype(str).unique() if raw_value(x))
+deputy_options = build_deputy_options(measures_all["deputy_minister"])
 product_type_options = sorted(x for x in measures_all.get("product_type", pd.Series(dtype=object)).dropna().astype(str).unique() if raw_value(x))
 
 _an_defaults = {"data_mode":operational.MODE_CONFIRMED,"years":[],"quarters":[],"ssp":[],"deputies":[],"goals":[],"tasks":[],"product_types":[]}

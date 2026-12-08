@@ -1610,9 +1610,30 @@ def _latest_period_records(monitoring_df):
     return result
 
 
-def _indicator_latest_value(indicator_df, row, year) -> str:
+def _monitoring_export_fact(record, unit) -> str:
+    """Read a stored fact and show the supported yes/no and x labels."""
+    from core.data_types import numeric_to_display
+    from core.validation import NO_VALUES, YES_VALUES, is_x_value, is_yes_no_unit
+
+    if record is None:
+        return ""
+    numeric = _export_clean(record.get("numeric_value"))
+    value = numeric or _export_clean(record.get("value_text"))
+    if is_x_value(value):
+        return "х"
+    if is_yes_no_unit(unit):
+        normalized = (numeric_to_display(numeric) if numeric else value).casefold()
+        if normalized in YES_VALUES:
+            return "Так"
+        if normalized in NO_VALUES:
+            return "Ні"
+    return value
+
+
+def _indicator_latest_value(indicator_df, row, year, *, allow_legacy: bool) -> str:
     """Останнє подане значення конкретного індикатора за роком."""
     import pandas as pd
+    from core.monitoring_data import indicator_identity_key
     if indicator_df is None or indicator_df.empty:
         return ""
     data = indicator_df.copy()
@@ -1623,10 +1644,19 @@ def _indicator_latest_value(indicator_df, row, year) -> str:
     data = data[data["strat_code"].astype(str).str.strip() == code]
     if "year" in data.columns:
         data = data[data["year"].astype(str).str.strip() == str(year)]
-    if indicator_name and "indicator_name" in data.columns:
-        exact = data[data["indicator_name"].astype(str).str.strip() == indicator_name]
-        if not exact.empty:
-            data = exact
+    if "indicator_name" in data.columns:
+        name_key = indicator_identity_key(code, indicator_name)[1]
+        names = data["indicator_name"].map(
+            lambda name: indicator_identity_key(code, _export_clean(name))[1]
+        )
+        if names.eq(name_key).any():
+            data = data[names.eq(name_key)]
+        elif allow_legacy:
+            data = data[names.eq("")]
+        else:
+            return ""
+    elif not allow_legacy:
+        return ""
     if data.empty:
         return ""
     if "submitted_at" not in data.columns:
@@ -1636,7 +1666,7 @@ def _indicator_latest_value(indicator_df, row, year) -> str:
     data["_submitted_sort"] = pd.to_datetime(data["submitted_at"], errors="coerce", utc=True)
     data["_id_sort"] = pd.to_numeric(data["id"], errors="coerce").fillna(-1)
     data = data.sort_values(["_submitted_sort", "_id_sort"], ascending=[False, False])
-    return _export_clean(data.iloc[0].get("numeric_value", ""))
+    return _monitoring_export_fact(data.iloc[0], row.get("unit"))
 
 
 def _indicator_matches_export_filters(row, selected_ssp_indices=None, selected_product_types=None, search_query="") -> bool:
@@ -1851,6 +1881,7 @@ def _write_matrix_sheet(
 ):
     import pandas as pd
     from core.config import PLAN_YEARS
+    from core.monitoring_data import indicator_identity_key
     from core.period_locks import is_period_locked
     from core.text_utils import strip_leading_code
 
@@ -1996,6 +2027,13 @@ def _write_matrix_sheet(
     goals = strat_df[(strat_df["object_type"] == "goal") & strat_df["code"].astype(str).str.strip().isin(goal_codes)].copy()
     tasks = strat_df[(strat_df["object_type"] == "task") & strat_df["code"].astype(str).str.strip().isin(task_codes)].copy()
 
+    indicator_names_by_code = {}
+    indicator_rows = strat_df[strat_df["object_type"].isin(["goal", "goal_indicator", "task", "task_indicator"])]
+    for _, row in indicator_rows.iterrows():
+        code, name = indicator_identity_key(_export_clean(row.get("code")), _export_clean(row.get("indicator")))
+        if code and name:
+            indicator_names_by_code.setdefault(code, set()).add(name)
+
     def indicator_rows_for(kind: str, code: str):
         if kind == "goal":
             rows = strat_df[
@@ -2008,13 +2046,15 @@ def _write_matrix_sheet(
                 (strat_df["object_type"].isin(["task", "task_indicator"]))
                 & (strat_df["parent_task_code"].astype(str).str.strip().eq(code) | strat_df["code"].astype(str).str.strip().eq(code))
             ].copy()
-        return [
-            row for _, row in rows.iterrows()
-            if _export_clean(row.get("indicator"))
-            and _indicator_matches_export_filters(
+        indicators = {}
+        for _, row in rows.iterrows():
+            name = _export_clean(row.get("indicator"))
+            if name and _indicator_matches_export_filters(
                 row, selected_ssp_indices, selected_product_types, search_query
-            )
-        ]
+            ):
+                # The structural row and its normalized indicator row can share this identity.
+                indicators.setdefault(indicator_identity_key(code, name), row)
+        return list(indicators.values())
 
     def row_values(source, row_type: str, group="", code_value=""):
         values = {col["key"]: "" for col in columns}
@@ -2029,17 +2069,18 @@ def _write_matrix_sheet(
                     year, quarter = col["quarter"]
                     if row_type == "measure":
                         record = record_index.get((_export_clean(source.get("code")), str(year), quarter))
-                        actual = _export_clean(record.get("numeric_value")) if record is not None else ""
+                        actual = _monitoring_export_fact(record, source.get("unit"))
                         if is_period_locked(year, quarter) and not actual:
                             actual = "Не настав час"
                         values[key] = actual
                 elif key in source:
                     values[key] = _export_clean(source.get(key))
             if row_type == "indicator":
+                allow_legacy = len(indicator_names_by_code.get(_export_clean(source.get("code")), ())) == 1
                 for key, year in [("base_2021", 2021), ("fact_2024", 2024), ("fact_2025", 2025), ("target_2026", 2026), ("target_2027", 2027), ("target_2028", 2028), ("target_2029", 2029)]:
                     current = _export_clean(values.get(key))
                     if current.lower() in {"x", "х"}:
-                        latest = _indicator_latest_value(indicator_monitoring_df, source, year)
+                        latest = _indicator_latest_value(indicator_monitoring_df, source, year, allow_legacy=allow_legacy)
                         if latest:
                             values[key] = latest
         if row_type == "indicator":
@@ -2120,7 +2161,7 @@ def _build_detailed_export_df(filtered_measures, monitoring_df, selected_years, 
                 prefix = f"{year} {q_label.get(q, q)}"
                 record = records.get((code, str(year), q))
                 locked = is_period_locked(year, q)
-                actual = _export_clean(record.get("numeric_value")) if record is not None else ""
+                actual = _monitoring_export_fact(record, measure.get("unit"))
                 if locked and not actual:
                     actual = "—"
                 row[prefix] = actual

@@ -6,13 +6,14 @@ import pandas as pd
 import streamlit as st
 from core.db import get_supabase_client
 from core.config import ANNOUNCEMENT, PLAN_YEARS
+from core.deputies import deputy_options, matches_deputies
 from core.page_setup import page_setup, render_footer
 from core.text_utils import (
     raw_value, clean_value, strip_leading_code,
 )
 from core import statuses as core_statuses
 from core.period_locks import is_period_locked
-from core.periods import quarter_to_roman
+from core.periods import period_number, quarter_to_roman
 from core.timeutils import now_kyiv
 from core import monitoring_data
 from core import dashboard_periods as dashboard_periods_v2
@@ -741,50 +742,21 @@ def is_active_in_any_selected_year(row, selected_years):
 
 
 def is_active_in_any_selected_period(row, selected_years, selected_quarters):
-    """Перевіряє реальний перетин періоду виконання заходу з Year × Quarter.
-
-    Раніше Головна перевіряла тільки рік, тому квартальний фільтр міг змінити
-    статуси, але не сам перелік заходів. Тепер рік і квартал є одним hard-фільтром.
-    """
+    """Match quarter boundaries from the current workbook and legacy Excel dates."""
     if not selected_years:
         return True
 
-    quarter_month = {"I": 1, "II": 4, "III": 7, "IV": 10}
-    quarters = [quarter_to_roman(q) for q in (selected_quarters or ["I", "II", "III", "IV"])]
-    quarters = [q for q in quarters if q in quarter_month]
-    if not quarters:
-        quarters = ["I", "II", "III", "IV"]
+    start = dashboard_periods_v2.parse_measure_period(row.get("measure_start_date"))
+    end = dashboard_periods_v2.parse_measure_period(row.get("measure_end_date"), end=True)
+    if start is None and end is None:
+        return is_active_in_any_selected_year(row, selected_years)
 
-    def _date(value):
-        if value is None or (isinstance(value, float) and pd.isna(value)):
-            return None
-        if isinstance(value, (pd.Timestamp, datetime)):
-            return pd.Timestamp(value).normalize()
-        parsed = pd.to_datetime(raw_value(value), errors="coerce", dayfirst=True)
-        return None if pd.isna(parsed) else pd.Timestamp(parsed).normalize()
-
-    start_date = _date(row.get("measure_start_date", ""))
-    end_date = _date(row.get("measure_end_date", ""))
-
-    if start_date is not None or end_date is not None:
-        for year in [int(y) for y in selected_years]:
-            for quarter in quarters:
-                month = quarter_month[quarter]
-                period_start = pd.Timestamp(year=year, month=month, day=1)
-                if month == 10:
-                    period_end = pd.Timestamp(year=year, month=12, day=31)
-                else:
-                    period_end = pd.Timestamp(year=year, month=month + 3, day=1) - pd.Timedelta(days=1)
-                starts_before_end = start_date is None or start_date <= period_end
-                ends_after_start = end_date is None or end_date >= period_start
-                if starts_before_end and ends_after_start:
-                    return True
-        return False
-
-    # Якщо точні дати відсутні, не вигадуємо квартал: використовуємо
-    # перевірений річний fallback і вважаємо захід релевантним у межах року.
-    return is_active_in_any_selected_year(row, selected_years)
-
+    periods = (
+        period_number(year, quarter)
+        for year in selected_years
+        for quarter in (selected_quarters or ("I", "II", "III", "IV"))
+    )
+    return any((start is None or start <= period) and (end is None or period <= end) for period in periods)
 
 
 def row_contains_selected_ssp(row, selected_ssp_indices):
@@ -807,6 +779,9 @@ def row_matches_search(row, search_query):
     if not query:
         return True
 
+    if "." in query and re.fullmatch(r"\d+(?:\.\d+){0,2}\.?", query):
+        return raw_value(row.get("code")).startswith(query.rstrip(".") + ".")
+
     values = [
         row.get("code", ""),
         row.get("name", ""),
@@ -824,6 +799,9 @@ def indicator_row_matches_search(row, search_query):
 
     if not query:
         return True
+
+    if "." in query and re.fullmatch(r"\d+(?:\.\d+){0,2}\.?", query):
+        return raw_value(row.get("code")).startswith(query.rstrip(".") + ".")
 
     values = [
         row.get("code", ""),
@@ -855,12 +833,7 @@ def row_matches_deputy(row, selected_deputies):
     if not selected_deputies:
         return True
 
-    deputy_value = raw_value(row.get("deputy_minister_raw", ""))
-
-    if not deputy_value:
-        return False
-
-    return deputy_value in selected_deputies
+    return matches_deputies(row.get("deputy_minister_raw"), selected_deputies)
 
 
 def apply_measure_filters(
@@ -887,6 +860,9 @@ def apply_measure_filters(
 
     if selected_goal_codes:
         filtered = filtered[filtered["parent_goal_code"].astype(str).str.strip().isin(selected_goal_codes)]
+
+    if filtered.empty:
+        return filtered
 
     filtered["matches_ssp"] = filtered.apply(
         lambda row: row_contains_selected_ssp(row, selected_ssp_indices), axis=1
@@ -972,13 +948,8 @@ def apply_measure_filters(
                 matched_goal_codes.add(parent_goal or code)
             elif obj_type == "task":
                 matched_task_codes.add(code)
-                if parent_goal:
-                    matched_goal_codes.add(parent_goal)
-            elif obj_type == "task_indicator":
-                if parent_task:
-                    matched_task_codes.add(parent_task)
-                if parent_goal:
-                    matched_goal_codes.add(parent_goal)
+            elif obj_type == "task_indicator" and parent_task:
+                matched_task_codes.add(parent_task)
 
     hierarchy_match = (
         filtered["parent_goal_code"].astype(str).str.strip().isin(matched_goal_codes)
@@ -1380,6 +1351,7 @@ def default_state():
         "status_mode_main": "Усі заходи стратегічного плану",
         "selected_goal_codes_main": [],
         "selected_product_types_main": [],
+        "selected_deputies_main": [],
         "search_main": ""
     }
 
@@ -1395,6 +1367,7 @@ def reset_main_filters():
     st.session_state["status_mode_main"] = "Усі заходи стратегічного плану"
     st.session_state["selected_goal_codes_main"] = []
     st.session_state["selected_product_types_main"] = []
+    st.session_state["selected_deputies_main"] = []
     st.session_state["search_main"] = ""
     st.session_state["expand_all_goals"] = False
     st.session_state["applied_filters"] = {
@@ -1404,6 +1377,7 @@ def reset_main_filters():
         "status_mode_main": "Усі заходи стратегічного плану",
         "selected_goal_codes_main": [],
         "selected_product_types_main": [],
+        "selected_deputies_main": [],
         "search_main": ""
     }
 
@@ -1423,6 +1397,7 @@ def apply_main_filters_form():
         "selected_product_types_main": list(
             st.session_state.get("selected_product_types_main") or []
         ),
+        "selected_deputies_main": list(st.session_state.get("selected_deputies_main") or []),
         "search_main": st.session_state.get("search_main", "") or "",
     }
 
@@ -1506,7 +1481,7 @@ def build_product_type_options(df):
 
 all_ssp_indices = build_all_ssp_indices(df)
 
-year_options = list(range(2026, 2035))
+year_options = list(PLAN_YEARS)
 quarter_options = ["I", "II", "III", "IV"]
 
 status_options = [
@@ -1518,7 +1493,8 @@ status_options = [
 
 goal_options = build_goal_options(goals)
 
-product_type_options = build_product_type_options(df)
+product_type_options = build_product_type_options(all_measures)
+deputies_for_main = deputy_options(all_measures["deputy_minister_raw"])
 
 
 # ------------------------------------------------------------
@@ -1530,7 +1506,7 @@ st.markdown('<div class="ua-line"></div>', unsafe_allow_html=True)
 st.markdown(
     """
     <div class="ministry-label">
-    🇺🇦 Міністерство економіки, довкілля та сільського господарства України
+    🇺🇦 Міністерство економіки та довкілля України
     </div>
     """,
     unsafe_allow_html=True
@@ -1539,7 +1515,7 @@ st.markdown(
 st.markdown(
     f"""
     <div class="header-box">
-        <div class="header-title">Стратегічний план Мінекономіки на 2026–2029 роки</div>
+        <div class="header-title">Стратегічний план Мінекономіки</div>
         <div class="header-subtitle">
             Інтерактивна демо-версія системи моніторингу, аналізу та оцінки виконання заходів і прогресу досягнення завдань та стратегічних цілей
         </div>
@@ -1587,6 +1563,8 @@ st.markdown(
 # ------------------------------------------------------------
 
 total_measures = len(all_measures)
+if not monitoring_df.empty:
+    monitoring_df = monitoring_df[monitoring_df["strat_code"].map(raw_value).isin(all_measures["code"])]
 
 submitted_count = unique_measure_count(monitoring_df)
 
@@ -1643,7 +1621,7 @@ st.markdown(
         <div class="info-card">
             <div class="info-card-title">Інструкція по роботі з системою</div>
             <div>
-                1. Оберіть параметри фільтрації із випадних списків: індекс самостійного структурного підрозділу, звітний період та необхідний режим перегляду даних.<br>
+                1. Оберіть параметри фільтрації із випадних списків: індекс самостійного структурного підрозділу, заступника Міністра, звітний період та необхідний режим перегляду даних.<br>
                 2. Оберіть необхідні параметри та натисніть «Застосувати фільтри».<br>
                 3. Розгорніть відповідні блоки та перегляньте усі відомості щодо стратегічних цілей, завдань та заходів.<br>
                 4. Для переходу до внесення відомостей натисніть зелену кнопку.
@@ -1679,7 +1657,7 @@ with st.form("main_filters_form"):
         '<div class="filter-subtitle main-filter-subtitle">Основні параметри</div>',
         unsafe_allow_html=True,
     )
-    top_1, top_2, top_3, top_4 = st.columns([1.35, 0.8, 0.8, 1.15])
+    top_1, top_2, top_3, top_4, top_5 = st.columns([1.35, 1.35, 0.75, 0.75, 1.15])
 
     _scope_field_locked = (
         is_scope_lockable_user(current_user)
@@ -1708,6 +1686,20 @@ with st.form("main_filters_form"):
 
     with top_2:
         st.markdown(
+            '<div class="filter-field-label">Заступник Міністра</div>',
+            unsafe_allow_html=True,
+        )
+        st.multiselect(
+            "Заступник Міністра",
+            deputies_for_main,
+            key="selected_deputies_main",
+            placeholder="Усі заступники",
+            label_visibility="collapsed",
+            help="Відбір за розподілом головних ССП між заступниками.",
+        )
+
+    with top_3:
+        st.markdown(
             '<div class="filter-field-label">Звітний період</div>',
             unsafe_allow_html=True,
         )
@@ -1719,7 +1711,7 @@ with st.form("main_filters_form"):
             label_visibility="collapsed",
         )
 
-    with top_3:
+    with top_4:
         st.markdown(
             '<div class="filter-field-label">&nbsp;</div>',
             unsafe_allow_html=True,
@@ -1732,7 +1724,7 @@ with st.form("main_filters_form"):
             label_visibility="collapsed",
         )
 
-    with top_4:
+    with top_5:
         st.markdown(
             '<div class="filter-field-label">Режим перегляду даних</div>',
             unsafe_allow_html=True,
@@ -1828,6 +1820,7 @@ if selected_status_mode not in status_options:
     selected_status_mode = status_options[0]
 selected_goal_labels = list(applied.get("selected_goal_codes_main") or [])
 selected_product_types = list(applied.get("selected_product_types_main") or [])
+selected_deputies = list(applied.get("selected_deputies_main") or [])
 search_query = applied.get("search_main", "") or ""
 
 selected_goal_codes = [
@@ -1841,7 +1834,7 @@ selected_goal_codes = [
 _current_year = now_kyiv().year
 selected_years = [
     year for year in year_options if year in selected_years_raw
-] or [_current_year]
+] or [min(max(_current_year, PLAN_YEARS[0]), PLAN_YEARS[-1])]
 selected_quarters = [
     quarter for quarter in quarter_options if quarter in selected_quarters_raw
 ] or list(quarter_options)
@@ -1856,7 +1849,7 @@ filtered_measures = apply_measure_filters(
     selected_status_mode,
     selected_goal_codes,
     selected_product_types,
-    [],
+    selected_deputies,
     search_query,
     strat_df=df,
 )
@@ -1931,7 +1924,7 @@ measure_task_codes = (
 # Якщо користувач задав фільтр, який має сенс лише для заходів, індикатор
 # показується тільки всередині тієї частини ієрархії, де після цього фільтра
 # реально залишилися заходи. Це не дозволяє жодному фільтру обходити інший.
-_measure_only_filter_active = bool(selected_product_types) or (
+_measure_only_filter_active = bool(selected_product_types or selected_deputies) or (
     selected_status_mode != "Усі заходи стратегічного плану"
 )
 if _measure_only_filter_active and not relevant_indicators.empty:
@@ -1997,12 +1990,14 @@ st.markdown(
 
 years_label = ", ".join(str(year) for year in selected_years)
 quarters_label = ", ".join(str(q) for q in selected_quarters)
-ssp_label = ", ".join([f"деп. {x}" for x in selected_ssp_indices]) if selected_ssp_indices else "Усі"
+ssp_label = ", ".join(selected_ssp_indices) if selected_ssp_indices else "Усі"
+deputies_label = ", ".join(selected_deputies) if selected_deputies else "Усі"
 
 st.caption(
     f"Рік: {years_label}. "
     f"Квартал: {quarters_label}. "
     f"ССП: {ssp_label}. "
+    f"Заступник Міністра: {deputies_label}. "
     f"Параметри: {selected_status_mode}. "
     f"Заходів із ризиками: {risk_count}."
 )

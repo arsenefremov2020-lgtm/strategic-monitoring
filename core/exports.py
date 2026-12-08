@@ -1565,13 +1565,7 @@ def dataframes_to_docx_landscape(
 # Головний Excel-експорт сторінки app.py
 # ------------------------------------------------------------
 
-_MATRIX_DARK_BLUE = "#032A63"
-_MATRIX_DARK_ORANGE = "#C65911"
-_MATRIX_GOAL_BLUE = "#5B9BD5"
-_MATRIX_TASK_BLUE = "#D9EAF7"
-_MATRIX_WHITE = "#FFFFFF"
-_MATRIX_GREY = "#F2F2F2"
-_MATRIX_TEXT = "#132238"
+
 
 
 def _export_clean(value) -> str:
@@ -1772,6 +1766,77 @@ def _approval_history(logs_df, request_id) -> str:
     return "\n".join(parts)
 
 
+def _monitoring_export_styles(workbook):
+    """Formatting shared by the two sheets of the Home export."""
+    def fmt(**options):
+        return workbook.add_format({"font_name": "Calibri", "font_size": 11, "font_color": "#192D45", **options})
+
+    def body(fill, *, center=False, bold=False, color="#192D45"):
+        return fmt(
+            bg_color=fill, bottom=1, bottom_color="#E3EAF2",
+            valign="top", align="center" if center else "left",
+            text_wrap=True, bold=bold, font_color=color,
+        )
+
+    return {
+        "title": fmt(font_size=17, bold=True, valign="vcenter", font_color="#12345B"),
+        "subtitle": fmt(font_size=10, valign="vcenter", font_color="#495F77"),
+        "band": fmt(bold=True, bg_color="#12345B", font_color="#FFFFFF", valign="vcenter",
+                    bottom=1, bottom_color="#FFFFFF", align="left", indent=1),
+        "period_band": fmt(bold=True, bg_color="#245589", font_color="#FFFFFF", valign="vcenter",
+                           bottom=1, bottom_color="#FFFFFF", align="left", indent=1),
+        "header": fmt(bold=True, bg_color="#E6EFFA", valign="vcenter", align="center",
+                      text_wrap=True, bottom=1, bottom_color="#B6CCE3", right=1, right_color="#F7FAFE"),
+        "fact_header": fmt(bold=True, bg_color="#DDF2EC", valign="vcenter", align="center",
+                           text_wrap=True, bottom=1, bottom_color="#A3CCBF", right=1, right_color="#F7FAFE"),
+        "goal": body("#204973", bold=True, color="#FFFFFF"),
+        "task": body("#E0ECF9", bold=True),
+        "indicator": (body("#F0F5FC"), body("#F0F5FC", center=True)),
+        "rows": [(body(fill), body(fill, center=True)) for fill in ("#FFFFFF", "#F7FAFE")],
+        "status": {
+            "Виконано": body("#DCF1E4", center=True, color="#155B39"),
+            "Погоджено": body("#DCF1E4", center=True, color="#155B39"),
+            "Частково виконано": body("#FFF0CB", center=True, color="#754A04"),
+            "Виконується": body("#FFF0CB", center=True, color="#754A04"),
+            "Не виконано": body("#FCE5E5", center=True, color="#861F2C"),
+            "Не настав час": body("#EDF0F4", center=True, color="#455469"),
+        },
+    }
+
+
+def _monitoring_export_band(sheet, row, first, last, label, style):
+    if first == last:
+        sheet.write(row, first, label, style)
+    else:
+        sheet.merge_range(row, first, row, last, label, style)
+
+
+def _monitoring_export_layout(sheet, styles, title, subtitle, frozen_columns):
+    sheet.hide_gridlines(2)
+    sheet.set_zoom(90)
+    sheet.set_tab_color("#245589")
+    sheet.freeze_panes(4, frozen_columns)
+    sheet.repeat_rows(0, 3)
+    sheet.set_landscape()
+    sheet.set_row(0, 31)
+    sheet.set_row(1, 21)
+    sheet.set_row(2, 23)
+    sheet.set_row(3, 39)
+    _monitoring_export_band(sheet, 0, 0, frozen_columns - 1, title, styles["title"])
+    _monitoring_export_band(sheet, 1, 0, frozen_columns - 1, subtitle, styles["subtitle"])
+
+
+def _monitoring_export_height(values, widths, *, minimum=22):
+    from textwrap import wrap
+
+    lines = max(
+        (sum(max(1, len(wrap(line, max(6, int(width) - 2)))) for line in str(value).splitlines())
+         for value, width in zip(values, widths) if value),
+        default=1,
+    )
+    return min(409, max(minimum, 8 + lines * 14))
+
+
 def _write_matrix_sheet(
     workbook,
     strat_df,
@@ -1791,20 +1856,13 @@ def _write_matrix_sheet(
 
     ws = workbook.add_worksheet("Матриця стратег. результатів")
 
-    title_fmt = workbook.add_format({"bold": True, "font_color": _MATRIX_DARK_BLUE, "font_size": 16, "align": "left", "valign": "vcenter"})
-    header_blue = workbook.add_format({"bold": True, "font_color": "#FFFFFF", "bg_color": _MATRIX_DARK_BLUE, "align": "center", "valign": "vcenter", "text_wrap": True, "border": 1, "border_color": "#FFFFFF"})
-    header_orange = workbook.add_format({"bold": True, "font_color": "#FFFFFF", "bg_color": _MATRIX_DARK_ORANGE, "align": "center", "valign": "vcenter", "text_wrap": True, "border": 1, "border_color": "#FFFFFF"})
-    number_fmt = workbook.add_format({"bold": True, "font_color": _MATRIX_TEXT, "align": "center", "valign": "vcenter", "border": 1, "border_color": _BORDER_COLOR})
-    goal_fmt = workbook.add_format({"bg_color": _MATRIX_GOAL_BLUE, "font_color": "#FFFFFF", "bold": True, "valign": "top", "text_wrap": True, "border": 1, "border_color": _BORDER_COLOR})
-    task_fmt = workbook.add_format({"bg_color": _MATRIX_TASK_BLUE, "font_color": _MATRIX_TEXT, "bold": True, "valign": "top", "text_wrap": True, "border": 1, "border_color": _BORDER_COLOR})
-    measure_white = workbook.add_format({"bg_color": _MATRIX_WHITE, "font_color": _MATRIX_TEXT, "valign": "top", "text_wrap": True, "border": 1, "border_color": _BORDER_COLOR})
-    measure_grey = workbook.add_format({"bg_color": _MATRIX_GREY, "font_color": _MATRIX_TEXT, "valign": "top", "text_wrap": True, "border": 1, "border_color": _BORDER_COLOR})
+    styles = _monitoring_export_styles(workbook)
 
     selected_years = [int(y) for y in (selected_years or [])]
     selected_quarters = [_quarter_roman(q) for q in (selected_quarters or []) if _quarter_roman(q)]
     q_label = {"I": "Q1", "II": "Q2", "III": "Q3", "IV": "Q4"}
 
-    # Структура колонок. A — службова порожня; нумерація починається з B=1.
+    # Колонка A додає візуальний відступ перед ієрархією плану.
     columns = [
         {"key": "_a", "kind": "blue"},
         {"key": "_group", "kind": "blue"},
@@ -1863,66 +1921,70 @@ def _write_matrix_sheet(
         {"key": "other_2029_forecast", "kind": "blue"},
     ]
 
-    last_col = len(columns) - 1
-    ws.merge_range(0, 0, 0, 3, "Матриця стратегічних результатів", title_fmt)
-    ws.set_row(0, 24)
-    ws.set_row(1, 8)
+    years_caption = ", ".join(map(str, selected_years))
+    quarters_caption = ", ".join(selected_quarters)
+    subtitle = f"Звітний період  ·  {years_caption}  ·  {quarters_caption} кв." if selected_years else ""
+    _monitoring_export_layout(ws, styles, "Матриця стратегічних результатів", subtitle, 4)
 
-    # Рядки 3–5 (xlsxwriter zero-based 2–4).
-    for idx, col in enumerate(columns):
-        fmt = header_orange if col.get("kind") == "orange" else header_blue
-        if col.get("single"):
-            ws.merge_range(2, idx, 4, idx, col["single"], fmt)
-        elif col.get("year"):
-            ws.write(2, idx, col["year"], fmt)
-            ws.merge_range(3, idx, 4, idx, col["sub"], fmt)
-        elif idx < 3:
-            ws.merge_range(2, idx, 4, idx, "", fmt)
-
-    source_title = "Джерело даних (для індикаторів)/Підстава для включення (для заходів)"
-    ws.merge_range(2, source_global_idx, 3, source_global_idx, source_title, header_blue)
-    ws.write(4, source_global_idx, "Глобальний рівень", header_blue)
-    ws.merge_range(2, source_global_idx + 1, 3, source_global_idx + 1, source_title, header_blue)
-    ws.write(4, source_global_idx + 1, "Національний рівень", header_blue)
-
-    ws.merge_range(2, resp_idx, 3, resp_idx + 1, "Відповідальні самостійні структурні підрозділи", header_blue)
-    ws.write(4, resp_idx, "Головний виконавець", header_blue)
-    ws.write(4, resp_idx + 1, "Співвиконавець", header_blue)
-
-    ws.merge_range(2, finance_idx, 2, finance_idx + 9, "Фінансування", header_blue)
-    ws.merge_range(3, finance_idx, 3, finance_idx + 4, "Державний бюджет України", header_blue)
-    ws.merge_range(3, finance_idx + 5, 3, finance_idx + 9, "Інші джерела", header_blue)
+    fixed_headers = {
+        "_group": "Рівень", "_code": "Код", "name": "Ціль, завдання або захід",
+        "source_global": "Глобальний рівень", "source_national": "Національний рівень",
+        "resp_main": "Головний виконавець", "resp_co": "Співвиконавці",
+        "strategic_target_2028": "Проміжна ціль · 2028",
+        "strategic_target_2034": "Ціль · 2034",
+        "measure_period_years": "Тривалість, років",
+    }
     finance_headers = [
-        "КПКВК", "2026 затверджено, млрд грн", "2027 прогноз, млрд грн", "2028 прогноз, млрд грн", "2029 прогноз, млрд грн",
-        "Джерело (МТД, кошти партнерів, інші небюджетні джерела)", "2026 план", "2027 прогноз", "2028 прогноз", "2029 прогноз, млрд грн",
+        "КПКВК", "2026 · затверджено", "2027 · прогноз", "2028 · прогноз", "2029 · прогноз",
+        "Джерело", "2026 · план", "2027 · прогноз", "2028 · прогноз", "2029 · прогноз, млрд грн",
     ]
-    for offset, label in enumerate(finance_headers):
-        ws.write(4, finance_idx + offset, label, header_blue)
-
-    # Нумерація рядка 6: B=1, A порожня.
-    ws.write(5, 0, "", number_fmt)
-    for idx in range(1, last_col + 1):
-        ws.write(5, idx, idx, number_fmt)
-
-    ws.freeze_panes(6, 0)
-    ws.set_row(2, 42)
-    ws.set_row(3, 42)
-    ws.set_row(4, 58)
-
-    # Ширини.
-    widths = {0: 3, 1: 18, 2: 20, 3: 48, 4: 22, 5: 42, 6: 18}
-    for idx in range(len(columns)):
-        width = widths.get(idx, 18)
-        key = columns[idx]["key"]
-        if key.startswith("q_"):
-            width = 14
-        elif key in {"source_global", "source_national"}:
-            width = 34
-        elif key in {"resp_main", "resp_co", "deputy_minister_raw"}:
-            width = 24
-        elif key in {"other_source"}:
-            width = 34
+    fixed_headers.update(zip((col["key"] for col in columns[finance_idx:]), finance_headers))
+    widths = {
+        "_a": 2, "_group": 17, "_code": 11, "name": 58, "product_type": 19,
+        "indicator": 49, "unit": 15, "source_global": 35, "source_national": 38,
+        "resp_main": 19, "resp_co": 22, "deputy_minister_raw": 26,
+        "other_source": 32, "measure_start_date": 19, "measure_end_date": 19,
+    }
+    ordered_widths = []
+    center_keys = {
+        "_code", "product_type", "unit", "resp_main", "resp_co", "measure_period_years",
+        "measure_start_date", "measure_end_date", "budget_kpkvk",
+    }
+    center_columns = set()
+    for idx, col in enumerate(columns):
+        key = col["key"]
+        width = widths.get(key, 15)
+        ordered_widths.append(width)
         ws.set_column(idx, idx, width)
+        label = fixed_headers.get(key, col.get("single", ""))
+        if col.get("year"):
+            label = f"{col['year']} · {col['sub']}" if not key.startswith("target_") else f"{col['year']} · план"
+        if key.startswith("q_"):
+            year, quarter = col["quarter"]
+            label = f"{year} · {quarter} кв.\nФакт"
+        if key in center_keys or col["kind"] == "orange" or (idx >= finance_idx and key != "other_source"):
+            center_columns.add(idx)
+        ws.write(3, idx, label, styles["fact_header" if key.startswith("q_") else "header"])
+        if key == "strategic_target_2034":
+            ws.write_comment(3, idx, col["single"])
+
+    for first, last, label in [
+        (0, 3, "Ієрархія плану"),
+        (4, 6, "Продукт та показник"),
+        (7, 9, "Базові значення"),
+        (10, source_global_idx - 1, "План і звітні факти"),
+        (source_global_idx, resp_idx - 1, "Джерела даних і підстави"),
+        (resp_idx, resp_idx + 2, "Відповідальні"),
+        (resp_idx + 3, finance_idx - 1, "Строки виконання"),
+        (finance_idx, finance_idx + 4, "Державний бюджет · млрд грн"),
+        (finance_idx + 5, len(columns) - 1, "Інші джерела фінансування"),
+    ]:
+        _monitoring_export_band(ws, 2, first, last, label, styles["band"])
+
+    def write_body_row(row, values, formats):
+        ws.set_row(row, _monitoring_export_height(values, ordered_widths))
+        for col, value in enumerate(values):
+            ws.write(row, col, value, formats[col in center_columns])
 
     record_index = _latest_period_records(monitoring_df)
 
@@ -1984,7 +2046,7 @@ def _write_matrix_sheet(
             values["name"] = ""
         return [values[col["key"]] for col in columns]
 
-    out_row = 6
+    out_row = 4
     zebra = 0
     for _, goal in goals.iterrows():
         goal_code = _export_clean(goal.get("code"))
@@ -1994,12 +2056,14 @@ def _write_matrix_sheet(
         goal_name = strip_leading_code(goal.get("name", ""), goal_code)
         values = row_values(None, "goal", f"Стратегічна ціль {_goal_number(goal_code)}", goal_name)
         for col_idx, value in enumerate(values):
-            ws.write(out_row, col_idx, value, goal_fmt)
+            if col_idx not in (2, 3):
+                ws.write(out_row, col_idx, value, styles["goal"])
+        ws.merge_range(out_row, 2, out_row, 3, goal_name, styles["goal"])
+        ws.set_row(out_row, _monitoring_export_height([goal_name], [ordered_widths[2] + ordered_widths[3]], minimum=29))
         out_row += 1
         for indicator_row in indicator_rows_for("goal", goal_code):
             values = row_values(indicator_row, "indicator")
-            for col_idx, value in enumerate(values):
-                ws.write(out_row, col_idx, value, goal_fmt)
+            write_body_row(out_row, values, styles["indicator"])
             out_row += 1
 
         goal_task_codes = list(dict.fromkeys(goal_measures["parent_task_code"].astype(str).str.strip().tolist()))
@@ -2010,13 +2074,11 @@ def _write_matrix_sheet(
             values = row_values(None, "task", "Завдання:", "")
             # За ТЗ назва завдання — у колонці D.
             values[3] = task_name
-            for col_idx, value in enumerate(values):
-                ws.write(out_row, col_idx, value, task_fmt)
+            write_body_row(out_row, values, (styles["task"], styles["task"]))
             out_row += 1
             for indicator_row in indicator_rows_for("task", task_code):
                 values = row_values(indicator_row, "indicator")
-                for col_idx, value in enumerate(values):
-                    ws.write(out_row, col_idx, value, task_fmt)
+                write_body_row(out_row, values, styles["indicator"])
                 out_row += 1
 
             task_measures = goal_measures[goal_measures["parent_task_code"].astype(str).str.strip() == task_code]
@@ -2024,10 +2086,8 @@ def _write_matrix_sheet(
                 code = _export_clean(measure.get("code"))
                 values = row_values(measure, "measure", "Заходи:" if measure_idx == 0 else "", code)
                 values[3] = strip_leading_code(measure.get("name", ""), code)
-                fmt = measure_grey if zebra % 2 else measure_white
+                write_body_row(out_row, values, styles["rows"][zebra % 2])
                 zebra += 1
-                for col_idx, value in enumerate(values):
-                    ws.write(out_row, col_idx, value, fmt)
                 out_row += 1
 
     return ws
@@ -2136,29 +2196,55 @@ def build_main_monitoring_export(
         sheet_name = "Детальні моніторингові дані"
         ws = workbook.add_worksheet(sheet_name)
         writer.sheets[sheet_name] = ws
-        header_fmt = workbook.add_format({
-            "bold": True, "font_color": _HEADER_FG, "bg_color": _HEADER_BG,
-            "align": "center", "valign": "vcenter", "text_wrap": True,
-            "border": 1, "border_color": "#FFFFFF",
-        })
-        cell_fmt = workbook.add_format({"valign": "top", "text_wrap": True, "border": 1, "border_color": _BORDER_COLOR})
-        band_fmt = workbook.add_format({"valign": "top", "text_wrap": True, "border": 1, "border_color": _BORDER_COLOR, "bg_color": _BAND_BG})
-        for col_idx, col_name in enumerate(detail_df.columns):
-            ws.write(0, col_idx, col_name, header_fmt)
-            width = min(max(len(str(col_name)) + 2, 14), 42)
-            if "Опис прогресу" in str(col_name) or "Ризики" in str(col_name) or "Діюча схема" in str(col_name):
-                width = 45
-            ws.set_column(col_idx, col_idx, width)
-        for row_idx in range(len(detail_df)):
-            fmt = band_fmt if row_idx % 2 else cell_fmt
-            for col_idx, col_name in enumerate(detail_df.columns):
-                value = detail_df.iloc[row_idx][col_name]
-                if value is None or (isinstance(value, float) and pd.isna(value)):
-                    value = ""
-                ws.write(row_idx + 1, col_idx, value, fmt)
-        if len(detail_df.columns):
-            ws.freeze_panes(1, 2)
-            ws.autofilter(0, 0, len(detail_df), len(detail_df.columns) - 1)
-            ws.set_row(0, 42)
+        styles = _monitoring_export_styles(workbook)
+        _monitoring_export_layout(
+            ws, styles, "Детальні моніторингові дані", f"Заходів у вибірці  ·  {len(detail_df)}", 2,
+        )
+        if detail_df.shape[1]:
+            widths_by_label = {
+                "Код": 11, "Захід": 66, "Тип продукту": 18, "Індикатор": 48, "Одиниці виміру": 14,
+                "Головний виконавець": 20, "Співвиконавець": 20, "Факт": 13, "Статус заходу": 20,
+                "Відповідальна особа від ССП": 24, "Координатор": 24,
+                "Опис прогресу виконання": 49, "Ризики/проблеми/відхилення": 42, "Посилання на НПА": 30,
+                "Діюча схема погодження": 42, "Поточний статус погодження": 24,
+            }
+            status_labels = {"Статус заходу", "Поточний статус погодження"}
+            center_labels = {"Код", "Тип продукту", "Одиниці виміру", "Головний виконавець",
+                             "Співвиконавець", "Факт", *status_labels}
+            periods = {}
+            labels = []
+            widths = []
+            for col_idx, name in enumerate(detail_df.columns):
+                if name in {"Код", "Захід", "Тип продукту", "Індикатор", "Одиниці виміру",
+                            "Головний виконавець", "Співвиконавець"}:
+                    label = name
+                else:
+                    period, _, label = name.partition(" — ")
+                    label = label or "Факт"
+                    periods.setdefault(period, []).append(col_idx)
+                labels.append(label)
+                widths.append(widths_by_label[label])
+                ws.set_column(col_idx, col_idx, widths[-1])
+                ws.write(3, col_idx, label, styles["fact_header" if label == "Факт" else "header"])
+
+            _monitoring_export_band(ws, 2, 0, 1, "Ідентифікація заходу", styles["band"])
+            _monitoring_export_band(ws, 2, 2, 6, "Показник та відповідальні", styles["band"])
+            quarter_labels = {"Q1": "I", "Q2": "II", "Q3": "III", "Q4": "IV"}
+            for period, indices in periods.items():
+                year, _, quarter = period.partition(" ")
+                label = f"{year} · {quarter_labels[quarter]} квартал" if quarter in quarter_labels else period
+                _monitoring_export_band(ws, 2, indices[0], indices[-1], label, styles["period_band"])
+                for col_idx in indices[1:]:
+                    ws.set_column(col_idx, col_idx, widths[col_idx], None, {"level": 1})
+
+            for row_idx, values in enumerate(detail_df.fillna("").itertuples(index=False, name=None), start=4):
+                formats = styles["rows"][row_idx % 2]
+                ws.set_row(row_idx, _monitoring_export_height(values, widths))
+                for col_idx, (label, value) in enumerate(zip(labels, values)):
+                    cell_fmt = formats[label in center_labels]
+                    if label in status_labels:
+                        cell_fmt = styles["status"].get(value, cell_fmt)
+                    ws.write(row_idx, col_idx, value, cell_fmt)
+            ws.autofilter(3, 0, len(detail_df) + 3, len(labels) - 1)
 
     return buffer.getvalue()

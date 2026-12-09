@@ -579,6 +579,30 @@ def test_multi_period_group_summaries_and_matrix():
     assert execution_forecast_matrix(q4).empty
 
 
+def test_goal_comparison_shows_latest_and_actual_baseline_outside_details():
+    from core.dashboard_breakdowns import aggregate_objects
+    from core.dashboard_goal_view import goal_comparison_tables
+
+    results = {}
+    for quarter, tasks, measures in [
+        ("I", None, 40.0), ("II", 61.0, 50.0), ("III", 68.0, 60.0), ("IV", None, None),
+    ]:
+        results[(2026, quarter)] = {"goal_scores": pd.DataFrame([
+            {"goal_code": "2.", "goal_name": "Назва зі звіту", "by_tasks": tasks, "by_measures": measures},
+            {"goal_code": "3.", "goal_name": "Одна оцінка",
+             "by_tasks": 0.0 if quarter == "III" else None, "by_measures": None},
+        ])}
+    overview, details = goal_comparison_tables(aggregate_objects(results), {"2.": "Чинна назва"})
+    assert list(overview.iloc[0]) == ["СЦ 2 · Чинна назва", 68.0, "III кв. 2026", 7.0, "II кв. 2026"]
+    assert overview.iloc[1]["Остання оцінка"] == 0.0
+    assert pd.isna(overview.iloc[1]["Зміна, в.п."])
+    assert overview.iloc[1]["Від кварталу"] == "—"
+    assert "Середнє" not in overview
+    assert details["Середнє"].iloc[:2].tolist() == [64.5, 50.0]
+    assert details["Розрахунок"].iloc[:2].tolist() == ["За завданнями", "За заходами"]
+    assert details["Від кварталу"].iloc[1] == "I кв. 2026"
+
+
 def test_q1_risk_summary_and_matrix_are_preliminary():
     from core.dashboard_breakdowns import build_period_results, execution_forecast_matrix
     from core.dashboard_risk import risk_summary
@@ -1046,7 +1070,8 @@ def test_feature_preservation_contracts():
     assert assigned_call_targets.get("fig_tl2") == "px.bar"
     assert assigned_call_targets.get("fig_matrix") == "px.scatter"
     assert assigned_call_targets.get("fig_trend") == "px.line"
-    assert "fig_goals" in assigned_call_targets and "fig_tasks" in assigned_call_targets
+    assert "render_goal_comparison" in calls
+    assert "fig_tasks" in assigned_call_targets
     assert '"toImageButtonOptions"' in dashboard and '"format": "png"' in dashboard
     assert "_build_period_source_overrides" in calls
     # Actual branches/functions remain, not merely text labels.

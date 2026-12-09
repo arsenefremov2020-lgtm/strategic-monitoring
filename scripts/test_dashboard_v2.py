@@ -1418,7 +1418,7 @@ def test_stage1_v3_dashboard_source_contracts():
 
     # Main SSP options/organizational helpers no longer source coexecutors.
     options_block = dashboard[dashboard.index("department_indices_options = sorted("):dashboard.index("goal_options = sorted(")]
-    assert '"main_ssp"' in options_block
+    assert "main_ssp_indices" in options_block
     assert "resp_co_1" not in options_block and "resp_co_2" not in options_block
     get_depts = dashboard[dashboard.index("def get_all_department_values"):dashboard.index("def explode_departments")]
     assert "resp_co_1" not in get_depts and "resp_co_2" not in get_depts
@@ -1427,7 +1427,7 @@ def test_stage1_v3_dashboard_source_contracts():
     # Visible methodology reflects v3 carry-forward and main-only SSP semantics.
     assert "активні використовують тільки дані поточного кварталу" not in dashboard
     assert "Перенесений historical result не створює нового increment" in dashboard
-    assert "кожен захід належить лише ССП — головному виконавцю" in dashboard
+    assert "спільний захід відображається у кожного головного виконавця" in dashboard
 
     # Existing local Apply/Reset and finance methodology remain present.
     for token in [
@@ -1528,6 +1528,34 @@ def test_stage1_correction_canonical_ssp_ownership_across_range():
         approx(deputies.iloc[0]["average"], 40)
 
 
+def test_shared_main_ssp_is_in_each_breakdown_without_changing_plan_totals():
+    from core.analytics_calculations import build_analytics_result_context
+    from core.dashboard_breakdowns import (
+        build_period_results, deputy_summary, filter_results_by_ssp, ssp_portfolio_weights, ssp_summary,
+    )
+    from core.dashboard_matrices import GROUP_SSP, matrix_dataset
+
+    strategy = pd.DataFrame([
+        {**measure("shared"), "resp_main": "деп. 23, деп. 40, деп. 36", "resp_co_1": "деп. 20"},
+        {**measure("single"), "resp_main": "деп. 23"},
+    ])
+    submissions = pd.DataFrame([request("shared", 1, 60), request("single", 1, 100, rid=2)])
+    directory = {"23": "One", "40": "Two", "36": "Two", "20": "Coexecutor"}
+    key = (2026, "I")
+    with patch("core.deputies.get_deputies_by_ssp", return_value=directory):
+        results = build_period_results(strategy, submissions, [key], locked_periods=set())
+        assert results[key]["execution_by_measures"] == 80
+        assert len(results[key]["snapshot"]) == 2
+        assert len(filter_results_by_ssp(results, ["36", "40"])[key]["snapshot"]) == 1
+        assert filter_results_by_ssp(results, ["20"])[key]["snapshot"].empty
+        assert ssp_summary(results).set_index("ssp").loc["40", "latest"] == 60
+        approx(ssp_portfolio_weights(results)["portfolio_weight_pct"].sum(), 100)
+        assert deputy_summary(results).set_index("deputy")["latest"].to_dict() == {"One": 80, "Two": 60}
+        assert len(matrix_dataset(results[key]["snapshot"], GROUP_SSP)) == 4
+        _, filtered = build_analytics_result_context(results, [], ["Two"], [], [], [])
+        assert set(filtered[key]["snapshot"]["code"]) == {"shared"}
+
+
 def test_stage1_correction_missing_data_insight_contract():
     """Current missing-data insight counts active missing submissions, not ended final-missing rows."""
     import ast
@@ -1536,7 +1564,8 @@ def test_stage1_correction_missing_data_insight_contract():
     tree = ast.parse(dashboard)
     wanted = {"clean", "get_all_department_values", "explode_departments", "_missing_data_by_department"}
     defs = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in wanted]
-    env = {"pd": pd}
+    from core import dashboard_filters
+    env = {"pd": pd, "dashboard_filters_v2": dashboard_filters}
     exec(compile(ast.Module(body=defs, type_ignores=[]), str(dashboard_path), "exec"), env)
 
     active = pd.DataFrame([
@@ -1623,6 +1652,49 @@ def test_indicator_trajectory_uses_fixed_pre_monitoring_anchor_and_no_pace_forec
     assert "фактичний середньорічний темп" not in dashboard
     assert "останнього доступного історичного " in dashboard and "факту до орієнтирів 2028/2034" in dashboard
     assert "базова точка необхідної траєкторії" in dashboard
+
+def test_indicator_direction_targets_use_category_markers_with_original_labels():
+    from core.indicator_direction import indicator_direction_figure, indicator_direction_targets
+
+    targets = indicator_direction_targets({
+        "target_2026": "Більше",
+        "target_2027": "СТАБІЛЬНО.",
+        "target_2028": "х",
+        "strategic_target_2028": "75,0",
+        "strategic_target_2034": "зменшується",
+    })
+    assert [(t["year"], t["direction"]) for t in targets] == [
+        (2026, "Зростання"), (2027, "Стабільність"), (2034, "Зменшення")
+    ]
+    fig = indicator_direction_figure(targets)
+    assert fig.layout.yaxis.type == "category"
+    assert {trace.mode for trace in fig.data} == {"markers"}
+    assert set(fig.layout.xaxis.tickvals) == {2026, 2027, 2034}
+    assert list(fig.data[-1].customdata[0]) == ["Річний план", "Більше"]
+    assert indicator_direction_targets({"strategic_target_2034": "позитивне"}) == ()
+
+
+def test_declared_binary_indicator_uses_zero_as_a_category_not_a_numeric_level():
+    from core.indicator_direction import indicator_binary_figure, indicator_binary_scale, indicator_binary_targets
+
+    row = {
+        "unit": "пунктів\n0 - без змін або покращується, 1 - негативна динаміка",
+        "fact_2025": "48,9",
+        "target_2026": "х",
+        "strategic_target_2028": "0",
+        "strategic_target_2034": "1,0",
+    }
+    unit, meanings = indicator_binary_scale(row["unit"])
+    assert unit == "пунктів"
+    assert meanings == {0: "без змін або покращується", 1: "негативна динаміка"}
+    targets = indicator_binary_targets(row)
+    assert [(t["year"], t["score"]) for t in targets] == [(2028, 0), (2034, 1)]
+    fig = indicator_binary_figure(targets, meanings)
+    assert list(fig.data[0].y) == [0, 1]
+    assert list(fig.layout.yaxis.tickvals) == [0, 1]
+    assert fig.data[0].mode == "markers"
+    assert not indicator_binary_targets({**row, "unit": "%"})
+
 
 def main():
     tests = [

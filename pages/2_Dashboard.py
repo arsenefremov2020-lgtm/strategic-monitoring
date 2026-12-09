@@ -15,6 +15,7 @@ from core import dashboard_risk as dashboard_risk_v2
 from core import dashboard_breakdowns as dashboard_breakdowns_v2
 from core import dashboard_filters as dashboard_filters_v2
 from core import dashboard_finance as dashboard_finance_v2
+from core.dashboard_goal_view import render_goal_comparison
 from core import dashboard_sources as dashboard_sources_v3
 from core.periods import parse_period as core_parse_period
 from core.periods import period_number as core_period_number
@@ -3471,49 +3472,11 @@ if breakdown_context is not None:
     with breakdown_content:
         st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.markdown('<div class="section-title">Виконання за стратегічними цілями</div>', unsafe_allow_html=True)
-        st.markdown(
-            '<div class="section-subtitle">Основне значення — середнє за вибрані квартали. '
-            'При наведенні видно останній квартал з оцінкою та зміну від першого кварталу з оцінкою.</div>',
-            unsafe_allow_html=True,
-        )
-        goals_cmp = goal_comparison.copy()
-        if goals_cmp.empty:
+        if goal_comparison.empty:
             render_no_chart_data()
         else:
-            goals_cmp["_sort"] = goals_cmp["goal_code"].apply(code_sort_key)
-            goals_cmp = goals_cmp.sort_values("_sort")
-            goals_cmp["label"] = goals_cmp.apply(
-                lambda r: _goal_change_label(
-                    r["goal_code"], goal_name_map.get(r["goal_code"], r["goal_name"]), 55
-                ), axis=1
-            )
-            fig_goals = go.Figure()
-            for label, avg_col, latest_col, change_col, color in [
-                ("За заходами", "average_by_measures", "latest_by_measures", "change_by_measures", "#005BBB"),
-                ("За завданнями", "average_by_tasks", "latest_by_tasks", "change_by_tasks", "#4D8DFF"),
-            ]:
-                fig_goals.add_trace(go.Bar(
-                    name=label, orientation="h", y=goals_cmp["label"], x=goals_cmp[avg_col],
-                    marker_color=color,
-                    customdata=list(zip(
-                        goals_cmp[latest_col], goals_cmp[change_col],
-                        goals_cmp["goal_code"].map(goal_name_map).fillna(goals_cmp["goal_name"]),
-                        goals_cmp[latest_col.replace("latest_", "latest_period_")],
-                        goals_cmp[latest_col.replace("latest_", "first_period_")],
-                    )),
-                    hovertemplate=(
-                        "<b>%{customdata[2]}</b><br>"
-                        f"{label} · середнє: %{{x:.1f}}%<br>"
-                        "Останнє (%{customdata[3]}): %{customdata[0]:.1f}%<br>"
-                        "Зміна від %{customdata[4]}: %{customdata[1]:+.1f} в.п.<extra></extra>"
-                    ),
-                ))
-            fig_goals.update_layout(**CHART_LAYOUT, barmode="group",
-                                    height=max(300, len(goals_cmp) * 62 + 80),
-                                    xaxis=dict(range=[0, 105], ticksuffix="%", showgrid=True, gridcolor="#F7F9FC"),
-                                    yaxis=dict(title=None, autorange="reversed"), legend_title_text="Методика")
-            apply_safe_plotly_layout(fig_goals, has_legend=True)
-            render_plotly_chart(fig_goals, use_container_width=True)
+            sorted_goals = goal_comparison.sort_values("goal_code", key=lambda codes: codes.map(code_sort_key))
+            render_goal_comparison(sorted_goals, goal_name_map)
         st.markdown("</div>", unsafe_allow_html=True)
 
         st.markdown('<div class="section-card">', unsafe_allow_html=True)

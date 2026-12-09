@@ -1675,11 +1675,11 @@ def _indicator_latest_value(indicator_df, row, year, *, allow_legacy: bool) -> s
 
 
 def _indicator_matches_export_filters(row, selected_ssp_indices=None, selected_product_types=None, search_query="") -> bool:
-    from core.text_utils import extract_ssp_index
+    from core.deputies import split_department_indices
     selected_ssp_indices = {str(x).strip() for x in (selected_ssp_indices or []) if str(x).strip()}
     if selected_ssp_indices:
         values = [row.get("resp_main", ""), row.get("resp_co_1", ""), row.get("resp_co_2", "")]
-        indexes = {extract_ssp_index(v) for v in values if _export_clean(v)}
+        indexes = {index for v in values for index in split_department_indices(v)}
         if not (indexes & selected_ssp_indices):
             return False
     selected_product_types = {_export_clean(x) for x in (selected_product_types or []) if _export_clean(x)}

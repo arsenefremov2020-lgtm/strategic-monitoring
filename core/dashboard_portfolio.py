@@ -106,8 +106,7 @@ def build_portfolio_summary(portfolio: pd.DataFrame) -> dict[str, Any]:
         data = data.drop_duplicates(subset=["code"], keep="first").copy()
 
     ssps = sorted(
-        {dashboard_filters.main_ssp_index(row) for _, row in data.iterrows()
-         if dashboard_filters.main_ssp_index(row)},
+        {ssp for _, row in data.iterrows() for ssp in dashboard_filters.main_ssp_indices(row)},
         key=lambda value: int(value) if str(value).isdigit() else 9999,
     )
     deputies = _unique_clean(
@@ -233,8 +232,8 @@ def build_portfolio_navigation(portfolio: pd.DataFrame) -> dict[str, list[dict[s
                 task["name"] = task_name
             task["measures"].append(measure)
 
-        ssp_code = dashboard_filters.main_ssp_index(row)
-        add_measure(ssps, ssp_code, measure, code=ssp_code, label=f"ССП {ssp_code}")
+        for ssp_code in dashboard_filters.main_ssp_indices(row):
+            add_measure(ssps, ssp_code, measure, code=ssp_code, label=f"ССП {ssp_code}")
         for deputy in dashboard_filters.main_ssp_deputies(row):
             add_measure(extras["deputies"], deputy, measure)
         add_measure(extras["product_types"], clean(row.get("product_type")), measure)

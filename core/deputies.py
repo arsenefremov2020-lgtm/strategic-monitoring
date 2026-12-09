@@ -76,8 +76,7 @@ def split_department_indices(value: object) -> list[str]:
     """Extract all two-digit SSP indices from a mixed department field."""
     if value is None:
         return []
-    text = str(value)
-    return re.findall(r"\b\d{2}\b", text)
+    return list(dict.fromkeys(re.findall(r"\b\d{1,2}\b", raw_value(value))))
 
 
 @lru_cache(maxsize=1)
@@ -113,9 +112,12 @@ def get_deputy_for_ssp(ssp_index: object) -> str:
 
 
 def get_deputy_minister_by_main_ssp(value: object) -> str:
-    """Return the Deputy Minister for the first SSP index found in a department field."""
-    indices = split_department_indices(value)
-    return get_deputy_for_ssp(indices[0]) if indices else ""
+    """Return distinct deputies for every main executor in the field."""
+    names = (
+        name.strip() for index in split_department_indices(value)
+        for name in get_deputy_for_ssp(index).split("/") if name.strip()
+    )
+    return " / ".join(dict.fromkeys(names))
 
 
 def add_deputy_by_ssp_column(df, department_col: str = "department", output_col: str = "deputy_minister_by_ssp"):

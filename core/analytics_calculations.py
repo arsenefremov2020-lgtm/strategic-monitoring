@@ -19,7 +19,7 @@ from typing import Any, Callable, Iterable
 
 import pandas as pd
 
-from core.deputies import get_deputy_for_ssp, matches_deputies
+from core.deputies import get_deputy_for_ssp, matches_deputies, split_department_indices
 from core.periods import quarter_to_number
 from core.dashboard_breakdowns import (
     build_period_results,
@@ -186,7 +186,10 @@ def build_analytics_result_context(results, selected_ssp, selected_deputies, sel
 
     base_results = rebuild_filtered_results(results, row_filter)
     if selected_deputies:
-        owners = set(canonical_ssp_ownership(base_results).values())
+        owners = {
+            index for value in canonical_ssp_ownership(base_results).values()
+            for index in split_department_indices(value)
+        }
         wanted_ssp = [
             index for index in owners
             if matches_deputies(get_deputy_for_ssp(index), selected_deputies)
@@ -379,11 +382,24 @@ def build_analytics_plan_summary(period_results):
     }
 
 
+def _expand_detail_ssps(data: pd.DataFrame, group_cols: list[str]) -> pd.DataFrame:
+    if "ssp_index" not in group_cols or "ssp_index" not in data:
+        return data
+    expanded = data.assign(ssp_index=data["ssp_index"].map(
+        lambda value: split_department_indices(value) or [value]
+    )).explode("ssp_index", ignore_index=True)
+    if "department" in group_cols:
+        expanded["department"] = expanded["ssp_index"].map(lambda index: f"ССП {index}" if index else "")
+    if "deputy_minister" in group_cols:
+        expanded["deputy_minister"] = expanded["ssp_index"].map(get_deputy_for_ssp)
+    return expanded
+
+
 def _historical_detail_counts(active: pd.DataFrame, group_cols: list[str]) -> pd.DataFrame:
     if active is None or active.empty:
         return pd.DataFrame()
     rows = []
-    for keys, group in active.groupby(group_cols, dropna=False):
+    for keys, group in _expand_detail_ssps(active, group_cols).groupby(group_cols, dropna=False):
         if not isinstance(keys, tuple):
             keys = (keys,)
         row = dict(zip(group_cols, keys))
@@ -405,7 +421,7 @@ def _latest_detail_counts(period_results: dict, group_cols: list[str]) -> pd.Dat
     if not usable:
         return pd.DataFrame()
     rows = []
-    for keys, group in latest.groupby(usable, dropna=False):
+    for keys, group in _expand_detail_ssps(latest, usable).groupby(usable, dropna=False):
         if not isinstance(keys, tuple):
             keys = (keys,)
         row = dict(zip(usable, keys))

@@ -17,7 +17,7 @@ from core.dashboard_periods import (
     period_state,
     quarter_to_roman,
 )
-from core.dashboard_filters import main_ssp_deputy, main_ssp_index
+from core.dashboard_filters import main_ssp_deputy, main_ssp_key
 
 DASHBOARD_FORMULA_VERSION = "dashboard-execution-v3"
 STATUS_SCORE = {
@@ -262,7 +262,7 @@ def build_quarter_snapshot(
             # ended/Q4 outcomes are final, not forecast-risk observations
             risk_eligible = assessed and state == "active" and reporting_status not in EXCLUDED_EXECUTION_STATUSES
 
-        main_ssp = main_ssp_index(measure)
+        main_ssp = main_ssp_key(measure)
         deputy = main_ssp_deputy(measure)
         source_year = None
         if record is not None and clean(record.get("year")):

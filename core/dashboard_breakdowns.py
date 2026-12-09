@@ -7,9 +7,11 @@ import pandas as pd
 
 from core.dashboard_execution import hierarchy_for_period, plan_scores
 from core.dashboard_filters import (
-    apply_stable_cohort, expand_ssp_rows, main_ssp_deputies, main_ssp_deputy, main_ssp_index, stable_cohort_codes,
+    apply_stable_cohort, expand_ssp_rows, main_ssp_deputies, main_ssp_deputy, main_ssp_key,
+    measure_ssp_memberships, stable_cohort_codes,
 )
 from core.dashboard_periods import clean, period_number, quarter_to_roman
+from core.deputies import split_department_indices
 from core.dashboard_risk import attach_risk, risk_summary
 
 
@@ -211,7 +213,7 @@ def canonical_ssp_ownership(results: dict) -> dict[str, str]:
         pnum = period_number(year, quarter)
         for _, row in snap.iterrows():
             code = clean(row.get("code"))
-            ssp = main_ssp_index(row)
+            ssp = main_ssp_key(row)
             if code and ssp:
                 ownership[code] = (pnum, ssp)
     return {code: value[1] for code, value in ownership.items()}
@@ -226,7 +228,7 @@ def _canonicalize_snapshot_ownership(
     data = snapshot.copy()
     codes = data.get("code", pd.Series("", index=data.index)).map(clean)
     data["main_ssp"] = codes.map(ownership).fillna(
-        data.apply(main_ssp_index, axis=1)
+        data.apply(main_ssp_key, axis=1)
     )
     data["deputy_minister_by_ssp"] = data.apply(main_ssp_deputy, axis=1)
     return data
@@ -253,7 +255,7 @@ def filter_results_by_ssp(
         if snap is None or snap.empty:
             filtered = snap.copy() if hasattr(snap, "copy") else pd.DataFrame()
         else:
-            filtered = snap[snap["main_ssp"].map(clean).isin(wanted)].copy()
+            filtered = snap[snap.apply(lambda row: bool(measure_ssp_memberships(row) & wanted), axis=1)].copy()
         scores = plan_scores(filtered)
         output[key] = {
             **item,
@@ -330,11 +332,12 @@ def _assessed_portfolio_ownership(results: dict) -> pd.DataFrame:
         assessed_codes.update(
             clean(code) for code in snap.loc[assessed, "code"].tolist() if clean(code)
         )
-    rows = [
-        {"code": code, "ssp": ownership.get(code) or "Не визначено"}
-        for code in sorted(assessed_codes)
-    ]
-    return pd.DataFrame(rows, columns=["code", "ssp"])
+    rows = []
+    for code in sorted(assessed_codes):
+        indices = split_department_indices(ownership.get(code)) or ["Не визначено"]
+        for index in indices:
+            rows.append({"code": code, "ssp": index, "weight": 1 / len(indices)})
+    return pd.DataFrame(rows, columns=["code", "ssp", "weight"])
 
 
 def ssp_portfolio_weights(results: dict) -> pd.DataFrame:
@@ -343,8 +346,10 @@ def ssp_portfolio_weights(results: dict) -> pd.DataFrame:
     if ownership.empty:
         return pd.DataFrame(columns=["ssp", "portfolio_measure_count", "portfolio_weight_pct"])
     total = int(ownership["code"].nunique())
-    counts = ownership.groupby("ssp", dropna=False)["code"].nunique().reset_index(name="portfolio_measure_count")
-    counts["portfolio_weight_pct"] = counts["portfolio_measure_count"] / total * 100.0 if total else None
+    counts = ownership.groupby("ssp", dropna=False).agg(
+        portfolio_measure_count=("code", "nunique"), weight=("weight", "sum")
+    ).reset_index()
+    counts["portfolio_weight_pct"] = counts.pop("weight") / total * 100.0
     return counts
 
 

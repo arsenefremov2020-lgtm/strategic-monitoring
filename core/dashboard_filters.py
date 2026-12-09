@@ -8,32 +8,31 @@ import pandas as pd
 
 from core.dashboard_finance import budget_program_codes, classify_finance_sources
 from core.dashboard_periods import clean
-from core.deputies import UNASSIGNED_DEPUTY, deputy_names, get_deputy_for_ssp, matches_deputies
+from core.deputies import UNASSIGNED_DEPUTY, deputy_names, get_deputy_minister_by_main_ssp, matches_deputies, split_department_indices
 
 
 def split_ssp(value: Any) -> set[str]:
     return set(re.findall(r"\d+", clean(value)))
 
 
-def main_ssp_index(row: pd.Series | dict[str, Any]) -> str:
-    """Return the single canonical SSP index of the main executor.
-
-    ``resp_main`` is authoritative in the strategic matrix. ``department`` is
-    the normalized fallback used by already-built snapshots. Coexecutors are
-    intentionally ignored for all management analytics.
-    """
-    # Snapshots/analytical copies may carry an explicit canonical ``main_ssp``
-    # for a selected multi-period range. Prefer it over period-local metadata.
+def main_ssp_indices(row: pd.Series | dict[str, Any]) -> list[str]:
+    """Return all main executors, with range-level ownership taking precedence."""
     raw = clean(row.get("main_ssp")) or clean(row.get("resp_main")) or clean(row.get("department"))
-    match = re.search(r"\d+", raw)
-    return match.group(0) if match else ""
+    return split_department_indices(raw)
+
+
+def main_ssp_key(row: pd.Series | dict[str, Any]) -> str:
+    return ", ".join(main_ssp_indices(row))
+
+
+def main_ssp_index(row: pd.Series | dict[str, Any]) -> str:
+    """Compatibility helper for consumers of a primary display index."""
+    return next(iter(main_ssp_indices(row)), "")
 
 
 def main_ssp_deputy(row: pd.Series | dict[str, Any]) -> str:
-    """Canonical Deputy Minister derived only from the main SSP."""
-    ssp = main_ssp_index(row)
-    deputy = get_deputy_for_ssp(ssp) if ssp else ""
-    return clean(deputy) or UNASSIGNED_DEPUTY
+    """Distinct Deputy Ministers for the main executors."""
+    return get_deputy_minister_by_main_ssp(main_ssp_key(row)) or UNASSIGNED_DEPUTY
 
 
 def main_ssp_deputies(row: pd.Series | dict[str, Any]) -> list[str]:
@@ -41,9 +40,7 @@ def main_ssp_deputies(row: pd.Series | dict[str, Any]) -> list[str]:
 
 
 def measure_ssp_memberships(row: pd.Series | dict[str, Any]) -> set[str]:
-    """Backward-compatible API returning at most the single main SSP."""
-    ssp = main_ssp_index(row)
-    return {ssp} if ssp else set()
+    return set(main_ssp_indices(row))
 
 
 def filter_measures(
@@ -68,7 +65,7 @@ def filter_measures(
 
     wanted_ssp = {clean(v) for v in (ssp or []) if clean(v)}
     if wanted_ssp:
-        data = data[data.apply(lambda r: main_ssp_index(r) in wanted_ssp, axis=1)].copy()
+        data = data[data.apply(lambda r: bool(measure_ssp_memberships(r) & wanted_ssp), axis=1)].copy()
 
     def _isin(col: str, values: Iterable[Any] | None) -> None:
         nonlocal data
@@ -130,14 +127,13 @@ def apply_stable_cohort(snapshot: pd.DataFrame, codes: Iterable[Any]) -> pd.Data
 
 
 def expand_ssp_rows(snapshot: pd.DataFrame, selected_ssp: Iterable[Any] | None = None) -> pd.DataFrame:
-    """One organizational row per measure, assigned to the main SSP only."""
+    """One row per measure and main SSP. Keep plan-wide rows unexpanded."""
     if snapshot is None or snapshot.empty:
         return pd.DataFrame()
     wanted = {clean(v) for v in (selected_ssp or []) if clean(v)}
     rows = []
     for _, row in snapshot.iterrows():
-        ssp = main_ssp_index(row)
-        if not ssp or (wanted and ssp not in wanted):
-            continue
-        out = row.to_dict(); out["ssp"] = ssp; rows.append(out)
+        for ssp in main_ssp_indices(row):
+            if not wanted or ssp in wanted:
+                rows.append({**row.to_dict(), "ssp": ssp})
     return pd.DataFrame(rows)

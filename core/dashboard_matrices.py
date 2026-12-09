@@ -32,15 +32,14 @@ def status_color(status: Any) -> str:
     return _DASHBOARD_STATUS_COLORS.get(clean(status), "#8A96A8")
 
 
-def group_value(row: pd.Series | dict[str, Any], grouping: str) -> str:
+def group_values(row: pd.Series | dict[str, Any], grouping: str) -> list[str]:
     if grouping == GROUP_SSP:
-        index = dashboard_filters.main_ssp_index(row)
-        return f"ССП {index}" if index else "ССП не визначено"
-    return dashboard_filters.main_ssp_deputy(row)
+        return [f"ССП {index}" for index in dashboard_filters.main_ssp_indices(row)] or ["ССП не визначено"]
+    return dashboard_filters.main_ssp_deputies(row)
 
 
 def matrix_dataset(snapshot: pd.DataFrame, grouping: str) -> pd.DataFrame:
-    """One row per measure, assigned only to its canonical main SSP/deputy."""
+    """One row per measure and main SSP or deputy in the selected grouping."""
     columns = [
         "code", "goal_code", "goal_name", "task_code", "task_name", "group",
         "status_display", "execution_score", "monitoring_conducted",
@@ -55,19 +54,19 @@ def matrix_dataset(snapshot: pd.DataFrame, grouping: str) -> pd.DataFrame:
     out["goal_name"] = data.get("parent_goal_name", data.get("strategic_goal", "")).map(clean)
     out["task_code"] = data.get("parent_task_code", data.get("task_code", "")).map(clean)
     out["task_name"] = data.get("parent_task_name", pd.Series("", index=data.index)).map(clean)
-    out["group"] = data.apply(lambda row: group_value(row, grouping), axis=1)
+    out["group"] = data.apply(lambda row: group_values(row, grouping), axis=1)
     out["status_display"] = data.get("status_display", data.get("status", "")).map(clean)
     out["execution_score"] = pd.to_numeric(data.get("execution_score"), errors="coerce")
     out["monitoring_conducted"] = data.get("monitoring_conducted", pd.Series(True, index=data.index))
     out["coverage_eligible"] = data.get("coverage_eligible", pd.Series(False, index=data.index))
     out["submitted"] = data.get("submitted", pd.Series(False, index=data.index))
-    return out.reset_index(drop=True)
+    return out.explode("group", ignore_index=True)
 
 
 def all_groups(portfolio: pd.DataFrame, grouping: str) -> list[str]:
     if portfolio is None or portfolio.empty:
         return []
-    values = {group_value(row, grouping) for _, row in portfolio.iterrows()}
+    values = {value for _, row in portfolio.iterrows() for value in group_values(row, grouping)}
     if grouping == GROUP_SSP:
         def key(value: str):
             import re
@@ -78,20 +77,21 @@ def all_groups(portfolio: pd.DataFrame, grouping: str) -> list[str]:
 
 
 def mosaic_frame(dataset: pd.DataFrame, goal_code: str) -> pd.DataFrame:
-    """Area weights: unique measures per task -> group -> canonical status."""
+    """Split area between a measure’s visible groups while keeping their descriptive counts."""
     if dataset is None or dataset.empty:
-        return pd.DataFrame(columns=["task", "group", "status", "measure_count"])
+        return pd.DataFrame(columns=["task", "group", "status", "measure_count", "measure_weight"])
     data = dataset[dataset["goal_code"].map(clean).eq(clean(goal_code))].copy()
     if data.empty:
-        return pd.DataFrame(columns=["task", "group", "status", "measure_count"])
+        return pd.DataFrame(columns=["task", "group", "status", "measure_count", "measure_weight"])
     data["task"] = data.apply(
         lambda row: f"{clean(row['task_code'])} — {clean(row['task_name'])}".strip(" —"), axis=1
     )
     data["status"] = data["status_display"].where(data["status_display"].ne(""), "Не визначено")
-    result = (
-        data.groupby(["task", "group", "status"], dropna=False)["code"]
-        .nunique().reset_index(name="measure_count")
-    )
+    data = data.drop_duplicates(subset=["code", "group"])
+    data["measure_weight"] = 1 / data.groupby("code")["group"].transform("size")
+    result = data.groupby(["task", "group", "status"], dropna=False).agg(
+        measure_count=("code", "nunique"), measure_weight=("measure_weight", "sum")
+    ).reset_index()
     return result[result["measure_count"] > 0].reset_index(drop=True)
 
 

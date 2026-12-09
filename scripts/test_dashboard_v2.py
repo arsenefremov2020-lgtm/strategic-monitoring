@@ -564,6 +564,8 @@ def test_multi_period_group_summaries_and_matrix():
     results = build_period_results(strat, req, [(2026,"I"),(2026,"II")], locked_periods=set())
     goals = aggregate_objects(results, object_type="goal")
     tasks = aggregate_objects(results, object_type="task")
+    assert goals.iloc[0]["first_period_by_tasks"] == "I кв. 2026"
+    assert goals.iloc[0]["latest_period_by_tasks"] == "II кв. 2026"
     assert {"average_by_measures","latest_by_measures","change_by_measures","average_by_tasks","latest_by_tasks","change_by_tasks"}.issubset(goals.columns)
     assert {"average_execution","latest_execution","change_execution"}.issubset(tasks.columns)
     ssp = ssp_summary(results, ["5"])
@@ -644,6 +646,53 @@ def test_finance_four_categories():
     assert future_fin.iloc[0]["elasticity"] is None
     kpis = finance_kpis(fin_q2)
     approx(kpis["financial_execution_pct"], 50)
+
+
+def test_dashboard_future_quarter_does_not_treat_missing_reports_as_zero():
+    from core.dashboard_breakdowns import build_period_results
+
+    row = measure("1.1.1", start="I квартал 2029", end="IV квартал 2029")
+    row["target_2029"] = 100
+    strategy = pd.DataFrame([row])
+    for as_of, expected in [("2026-12-08", None), ("2029-12-08", 0.0)]:
+        result = build_period_results(
+            strategy, pd.DataFrame(), [(2029, "IV")], locked_periods=set(), as_of=as_of
+        )[(2029, "IV")]
+        assert result["execution_by_measures"] == expected
+
+
+def test_dashboard_2029_program_memberships_and_annual_amounts():
+    from core.dashboard_finance import annual_finance_scope, budget_program_codes, budget_program_ranking, build_finance_frame
+
+    from core.dashboard_finance import matrix_plan_amount
+
+    assert matrix_plan_amount("3900 ***") is None
+    approx(matrix_plan_amount("0,06\n5,12"), 5.18)
+    approx(matrix_plan_amount("0,0018653 (техсупровід та модернізація)"), 0.0018653)
+    transition = "1201350 - 2026 р.\n1201530 - наступні"
+    assert budget_program_codes(transition, 2026) == ("1201350",)
+    assert budget_program_codes(transition, 2029) == ("1201530",)
+    rows = pd.DataFrame([
+        {**measure("switch", 100), "measure_end_date": "4 квартал 2029 року",
+         "budget_kpkvk": transition, "budget_2029_forecast": "0,25"},
+        {**measure("joint", 100), "measure_end_date": "4 квартал 2029 року",
+         "budget_kpkvk": "1205010, 1205050", "budget_2029_forecast": 2},
+        {**measure("expired", 100), "measure_end_date": "4 квартал 2026 року",
+         "budget_kpkvk": "1205010", "budget_2026_approved": 3},
+    ])
+    index = {("switch", "2026"): {"fact_bln": 1}, ("switch", ""): {"fact_bln": 9}}
+    scoped = annual_finance_scope(rows, 2029, index)
+    assert set(scoped["code"]) == {"switch", "joint"}
+    assert set(filter_measures(scoped, kpkvk=["1205050"])["code"]) == {"joint"}
+    finance = build_finance_frame(scoped, 2029, index)
+    assert finance["fact_bln"].isna().all()
+    ranking = budget_program_ranking(finance.rename(columns={
+        "kpkvk": "_finance_kpkvk", "plan_bln": "_finance_plan_bln", "fact_bln": "_finance_fact_bln",
+    })).set_index("КПКВК")
+    assert set(ranking.index) == {"1201530", "1205010", "1205050"}
+    assert ranking.loc["1201530", "План"] == 0.25
+    assert ranking.loc[["1205010", "1205050"], "План"].isna().all()
+    assert ranking["Заходів"].tolist() == [1, 1, 1]
 
 
 def test_management_conclusion_thresholds():
@@ -937,7 +986,7 @@ def test_live_ui_data_regressions():
     # Q/R: goal-change axis contains code+name and hover contains start/latest/change.
     goal_label = env["_goal_change_label"]("1", "1. Розвиток конкурентної економіки")
     assert goal_label.startswith("1 — Розвиток конкурентної економіки")
-    for fragment in ["Початок:", "Кінець:", "Зміна:", "start_by_tasks", "latest_by_tasks"]:
+    for fragment in ["first_period_by_tasks", "latest_period_by_tasks", "Зміна:", "start_by_tasks", "latest_by_tasks"]:
         assert fragment in dashboard
     assert 'goals_change["_sort"] = goals_change["goal_code"].apply(code_sort_key)' in dashboard
     assert 'automargin=True' in dashboard
@@ -1568,6 +1617,7 @@ def main():
         test_multi_period_group_summaries_and_matrix,
         test_q1_risk_summary_and_matrix_are_preliminary,
         test_finance_four_categories,
+        test_dashboard_2029_program_memberships_and_annual_amounts,
         test_management_conclusion_thresholds,
         test_page_integration_contracts,
         test_live_ui_data_regressions,

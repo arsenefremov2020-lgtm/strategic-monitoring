@@ -38,7 +38,7 @@ from core.dashboard_portfolio import (  # noqa: E402
     build_portfolio_navigation,
 )
 
-PRODUCTION_DASHBOARD_SHA256 = "78ccbf9a05613ae0d7519071af37b0f38fffd5013867ceeab8869184cb3eee5d"
+PRODUCTION_DASHBOARD_SHA256 = "b3bbbb6dec40c9ea66170ab222388e56903a58b4654ecaa35ff1bd30c8be5013"
 REMOVED_PAGES = [
     "pages/0_Центр_задач.py",
     "pages/4_Картка_заходу_тест.py",
@@ -263,6 +263,7 @@ def test_global_status_filter_does_not_narrow_matrix_snapshot() -> None:
     namespace = {
         "pd": pd,
         "dashboard_breakdowns_v2": fake_breakdowns,
+        "now_kyiv": lambda: pd.Timestamp("2026-12-08"),
         "_dashboard_structural_base": lambda: pd.DataFrame([_measure(1)]),
         "requests_df": pd.DataFrame(),
         "_build_period_source_overrides": lambda pairs, ssp_filter=None: {},

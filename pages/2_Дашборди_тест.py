@@ -892,15 +892,11 @@ def load_strat_matrix():
 
     result["budget_kpkvk"] = result["budget_kpkvk"].apply(_clean_kpkvk)
     result["other_source"] = result["other_source"].apply(_clean_other_source)
-    result["budget_2026"] = pd.to_numeric(result["budget_2026"], errors="coerce")
-    result["budget_2027"] = pd.to_numeric(result["budget_2027"], errors="coerce")
-    result["budget_2028"] = pd.to_numeric(result["budget_2028"], errors="coerce")
-    result["other_2026"] = result["other_2026"].apply(
-        lambda v: str(v).strip() if str(v).strip().lower() not in _empty_str else "")
-    result["other_2027"] = result["other_2027"].apply(
-        lambda v: str(v).strip() if str(v).strip().lower() not in _empty_str else "")
-    result["other_2028"] = result["other_2028"].apply(
-        lambda v: str(v).strip() if str(v).strip().lower() not in _empty_str else "")
+    for year in PLAN_YEARS:
+        budget = f"budget_{year}"
+        other = f"other_{year}"
+        result[budget] = result[budget].map(dashboard_finance_v2.matrix_plan_amount)
+        result[other] = result[other].map(_clean_other_source)
 
     result["has_state_budget"] = result["budget_kpkvk"].astype(bool)
     result["has_other_financing"] = result["other_source"].astype(bool)
@@ -1519,10 +1515,16 @@ task_name_map = tasks_all.set_index("code")["name"].to_dict()
 product_type_options = unique_clean_values(measures_all["product_type"])
 deputy_options = build_deputy_options(measures_all["deputy_minister_by_ssp"])
 status_options = list(core_statuses.MODEL_STATUSES)
-kpkvk_options = sorted(
-    [value for value in measures_all["budget_kpkvk"].unique() if value],
-    key=lambda value: str(value),
-)
+kpkvk_program_names = dashboard_finance_v2.load_budget_program_names()
+kpkvk_options = sorted({
+    code for value in measures_all["budget_kpkvk"].unique() if value
+    for code in (dashboard_finance_v2.budget_program_codes(value) or (value,))
+})
+
+
+def _budget_program_label(code):
+    name = kpkvk_program_names.get(code)
+    return f"{code} — {name}" if name else code
 
 
 # ============================================================
@@ -1895,6 +1897,7 @@ with st.form("dashboard_common_filters_form_v21"):
                 st.multiselect(
                     "КПКВК",
                     kpkvk_options,
+                    format_func=_budget_program_label,
                     key="dash_test_kpkvk",
                     label_visibility="collapsed",
                 )
@@ -2206,6 +2209,7 @@ def _build_dashboard_context(pairs_for_calc):
         requests_df,
         pairs,
         stable_statuses=selected_statuses,
+        as_of=now_kyiv(),
         period_sources=_build_period_source_overrides(pairs, ssp_filter=None),
     )
     if not base_period_results:
@@ -2320,7 +2324,7 @@ def _build_dashboard_context(pairs_for_calc):
     ssp_comparison = dashboard_breakdowns_v2.ssp_summary(
         period_results, base_results=base_period_results
     )
-    deputy_comparison = dashboard_breakdowns_v2.deputy_summary(period_results)
+    deputy_comparison = dashboard_breakdowns_v2.deputy_summary(period_results, selected_deputies)
     dynamics_shared = dashboard_breakdowns_v2.dynamics_frame(period_results)
     execution_forecast_matrix = dashboard_breakdowns_v2.execution_forecast_matrix(active, group_col="department")
     execution_forecast_diagnostics = dashboard_breakdowns_v2.execution_forecast_diagnostics(
@@ -2409,7 +2413,18 @@ def _prepare_dashboard_finance_measures(active_rows, year):
     if active_rows is None or active_rows.empty or "code" not in active_rows.columns:
         return pd.DataFrame()
     data = active_rows.drop_duplicates(subset=["code"], keep="last").copy()
-    shared_fin = dashboard_finance_v2.build_finance_frame(data, int(year))
+    finance_index = dashboard_finance_v2.core_finance.load_financing_data()
+    data = dashboard_finance_v2.annual_finance_scope(data, int(year), finance_index)
+    shared_fin = dashboard_finance_v2.build_finance_frame(data, int(year), finance_index)
+    if selected_kpkvk and not shared_fin.empty:
+        selected_programs = set(selected_kpkvk)
+        raw_by_code = data.set_index("code")["budget_kpkvk"]
+        shared_fin = shared_fin[shared_fin.apply(
+            lambda row: bool(selected_programs.intersection({
+                row["kpkvk"], *dashboard_finance_v2.budget_program_codes(row["kpkvk"]),
+                raw_by_code.get(row["code"], ""),
+            })), axis=1,
+        )].copy()
     if shared_fin.empty:
         return pd.DataFrame()
     fin_map = shared_fin.set_index("code", drop=False)
@@ -2429,6 +2444,7 @@ def _prepare_dashboard_finance_measures(active_rows, year):
             "_finance_other_source": clean(fin.get("other_source")),
             "_finance_plan_bln": fin.get("plan_bln"),
             "_finance_fact_bln": fin.get("fact_bln"),
+            "_finance_plan_review": fin.get("plan_review"),
             "_finance_execution_pct": fin.get("financial_execution_pct"),
             "_finance_state_pct": fin.get("execution_score"),
             "_finance_elasticity": fin.get("elasticity"),
@@ -2741,6 +2757,7 @@ def _goal_quarter_drop_signals(year, quarter, minimum_drop=10.0):
     pairs = [(int(year), prev_q), (int(year), quarter_to_roman(quarter))]
     results = dashboard_breakdowns_v2.build_period_results(
         filtered_strat, requests_df, pairs, stable_statuses=selected_statuses,
+        as_of=now_kyiv(),
         period_sources=_build_period_source_overrides(pairs, ssp_filter=selected_department_indices),
     )
     comparison = dashboard_breakdowns_v2.aggregate_objects(results, object_type="goal")
@@ -2803,6 +2820,7 @@ def _build_matrix_snapshot(pairs_for_calc):
         requests_df,
         pairs,
         stable_statuses=None,
+        as_of=now_kyiv(),
         period_sources=_build_period_source_overrides(pairs, ssp_filter=None),
     )
     if not base_period_results:
@@ -2822,17 +2840,12 @@ def _build_matrix_snapshot(pairs_for_calc):
 
 def _build_finance_context(finance_year):
     """Annual finance plus latest valid monitoring state inside the selected year."""
-    latest_pair = dashboard_periods_v2.latest_reporting_period_in_year(
-        requests_df, int(finance_year)
-    )
-    if latest_pair is not None:
-        context = _build_dashboard_context([latest_pair])
+    latest_pair = dashboard_periods_v2.latest_reporting_period_in_year(requests_df, int(finance_year))
+    context = _build_dashboard_context([latest_pair]) if latest_pair is not None else None
+    if selected_statuses:
         if context is not None:
             context["finance_reporting_pair"] = latest_pair
-            return context
-        # A status filter can legitimately leave no cohort in the latest slice.
-        if selected_statuses:
-            return None
+        return context
 
     filtered_strat = dashboard_filters_v2.filter_measures(
         measures_all,
@@ -2858,10 +2871,15 @@ def _build_finance_context(finance_year):
     annual_rows["goal_code"] = annual_rows.get("parent_goal_code", "")
     annual_rows["strategic_goal"] = annual_rows.get("parent_goal_name", "")
     annual_rows["department"] = annual_rows.get("resp_main", annual_rows.get("department", ""))
+    if context is not None:
+        report = context["active"].drop_duplicates("code").set_index("code")
+        for col in ("execution_score", "performance_score", "status", "status_display", "submitted", "risk_level"):
+            if col in report:
+                annual_rows[col] = annual_rows["code"].map(report[col]).combine_first(annual_rows[col])
     return {
         "active": annual_rows,
         "active_period_rows": pd.DataFrame(),
-        "finance_reporting_pair": None,
+        "finance_reporting_pair": latest_pair if context is not None else None,
         "snapshot_label": f"{int(finance_year)} рік",
     }
 
@@ -2975,12 +2993,19 @@ snapshot_monitoring_available = bool(
     snapshot_context is not None and snapshot_context.get("monitoring_conducted", True)
 )
 if snapshot_context is not None and not snapshot_monitoring_available:
+    _now = now_kyiv()
+    _calendar_period = (_now.year, (_now.month - 1) // 3 + 1)
+    _selected_period = (applied_snapshot_year, core_quarter_to_number_strict(applied_snapshot_quarter))
+    _monitoring_notice = (
+        "Звітний період ще не настав." if _selected_period > _calendar_period
+        else "Моніторинг у цьому періоді не проводився."
+    )
     if presentation_mode:
-        st.info("Моніторинг у цьому періоді не проводився.")
+        st.info(_monitoring_notice)
         render_footer()
         st.stop()
     with snapshot_content:
-        st.info("Моніторинг у цьому періоді не проводився.")
+        st.info(_monitoring_notice)
 
 # ============================================================
 # PRESENTATION MODE — PowerPoint-style slides
@@ -3149,33 +3174,14 @@ if presentation_mode:
         })
 
     _pres_kpkvk_rows = []
-    if not pres_fin_measures.empty:
-        _kp_source = pres_fin_measures[
-            pres_fin_measures["_finance_kpkvk"].astype(str).str.strip() != ""
-        ].copy()
-        if not _kp_source.empty:
-            _kp_tbl = (
-                _kp_source
-                .groupby("_finance_kpkvk", dropna=False)
-                .agg(
-                    _Заходів=("code", "nunique"),
-                    _Бюджет=(
-                        "_finance_plan_bln",
-                        lambda values: values.dropna().sum() if values.notna().any() else None,
-                    ),
-                )
-                .reset_index()
-                .sort_values("_Заходів", ascending=False)
-                .head(6)
-            )
-            for _, _krow in _kp_tbl.iterrows():
-                _b_str = _finance_amount_text(_krow["_Бюджет"])
-                _pres_kpkvk_rows.append({
-                    "code": str(_krow["_finance_kpkvk"]),
-                    "count": int(_krow["_Заходів"]),
-                    "count_text": f"{int(_krow['_Заходів'])} заходів",
-                    "budget_text": f"{_b_str} млрд грн",
-                })
+    for _, row in dashboard_finance_v2.budget_program_ranking(pres_fin_measures, selected_kpkvk).head(6).iterrows():
+        _pres_kpkvk_rows.append({
+            "code": row["КПКВК"],
+            "name": row["Бюджетна програма"],
+            "count": int(row["Заходів"]),
+            "count_text": f"{int(row['Заходів'])} заходів",
+            "budget_text": f"{_finance_amount_text(row['План'])} млрд грн" if pd.notna(row["План"]) else "—",
+        })
 
     # ── Slide 6: current V3 attention ranking, shaped once for both renderers
     _pres_top5_rows = []
@@ -3792,7 +3798,7 @@ if breakdown_context is not None:
         st.markdown('<div class="section-title">Виконання за стратегічними цілями</div>', unsafe_allow_html=True)
         st.markdown(
             '<div class="section-subtitle">Основне значення — середнє за вибрані квартали. '
-            'Tooltip показує останнє значення та зміну від першого порівнюваного кварталу.</div>',
+            'При наведенні видно останній квартал з оцінкою та зміну від першого кварталу з оцінкою.</div>',
             unsafe_allow_html=True,
         )
         goals_cmp = goal_comparison.copy()
@@ -3802,7 +3808,9 @@ if breakdown_context is not None:
             goals_cmp["_sort"] = goals_cmp["goal_code"].apply(code_sort_key)
             goals_cmp = goals_cmp.sort_values("_sort")
             goals_cmp["label"] = goals_cmp.apply(
-                lambda r: f"{r['goal_code']} — {_short_summary_label(r.get('goal_name',''), 55)}", axis=1
+                lambda r: _goal_change_label(
+                    r["goal_code"], goal_name_map.get(r["goal_code"], r["goal_name"]), 55
+                ), axis=1
             )
             fig_goals = go.Figure()
             for label, avg_col, latest_col, change_col, color in [
@@ -3812,10 +3820,17 @@ if breakdown_context is not None:
                 fig_goals.add_trace(go.Bar(
                     name=label, orientation="h", y=goals_cmp["label"], x=goals_cmp[avg_col],
                     marker_color=color,
-                    customdata=list(zip(goals_cmp[latest_col], goals_cmp[change_col])),
+                    customdata=list(zip(
+                        goals_cmp[latest_col], goals_cmp[change_col],
+                        goals_cmp["goal_code"].map(goal_name_map).fillna(goals_cmp["goal_name"]),
+                        goals_cmp[latest_col.replace("latest_", "latest_period_")],
+                        goals_cmp[latest_col.replace("latest_", "first_period_")],
+                    )),
                     hovertemplate=(
-                        f"<b>{label}</b><br>Середнє: %{{x:.1f}}%<br>"
-                        "Останнє: %{customdata[0]:.1f}%<br>Зміна: %{customdata[1]:+.1f} в.п.<extra></extra>"
+                        "<b>%{customdata[2]}</b><br>"
+                        f"{label} · середнє: %{{x:.1f}}%<br>"
+                        "Останнє (%{customdata[3]}): %{customdata[0]:.1f}%<br>"
+                        "Зміна від %{customdata[4]}: %{customdata[1]:+.1f} в.п.<extra></extra>"
                     ),
                 ))
             fig_goals.update_layout(**CHART_LAYOUT, barmode="group",
@@ -4242,7 +4257,7 @@ if not presentation_mode and dynamics_context is not None:
         )
         st.markdown(
             '<div class="section-subtitle">Показано зміну виконання стратегічної цілі за методикою «за завданнями»: '
-            'останній квартал мінус перший квартал вибраного періоду. '
+            'останній квартал з оцінкою мінус перший квартал з оцінкою в обраному періоді. '
             'Додатне значення = покращення; від’ємне = погіршення. '
             f'Період: {_goal_change_range}.</div>',
             unsafe_allow_html=True,
@@ -4256,7 +4271,7 @@ if not presentation_mode and dynamics_context is not None:
             goals_change = goals_change.sort_values("_sort", kind="stable")
             goals_change["label"] = goals_change.apply(
                 lambda row: _goal_change_label(
-                    row.get("goal_code", ""), row.get("goal_name", ""), 62
+                    row["goal_code"], goal_name_map.get(row["goal_code"], row["goal_name"]), 62
                 ),
                 axis=1,
             )
@@ -4265,9 +4280,7 @@ if not presentation_mode and dynamics_context is not None:
                 - pd.to_numeric(goals_change["change_by_tasks"], errors="coerce")
             )
             goals_change["goal_hover_label"] = goals_change.apply(
-                lambda row: _goal_change_label(
-                    row.get("goal_code", ""), row.get("goal_name", ""), 120
-                ),
+                lambda row: goal_name_map.get(row["goal_code"], row["goal_name"]),
                 axis=1,
             )
             fig_change = px.bar(
@@ -4279,12 +4292,13 @@ if not presentation_mode and dynamics_context is not None:
             )
             fig_change.update_traces(
                 customdata=goals_change[[
-                    "goal_hover_label", "start_by_tasks", "latest_by_tasks", "change_by_tasks"
+                    "goal_hover_label", "start_by_tasks", "latest_by_tasks", "change_by_tasks",
+                    "first_period_by_tasks", "latest_period_by_tasks",
                 ]].to_numpy(),
                 hovertemplate=(
                     "<b>%{customdata[0]}</b><br>"
-                    "Початок: %{customdata[1]:.1f}%<br>"
-                    "Кінець: %{customdata[2]:.1f}%<br>"
+                    "%{customdata[4]}: %{customdata[1]:.1f}%<br>"
+                    "%{customdata[5]}: %{customdata[2]:.1f}%<br>"
                     "Зміна: %{customdata[3]:+.1f} в.п.<extra></extra>"
                 ),
             )
@@ -4766,23 +4780,15 @@ if finance_context is not None:
 
         st.markdown("<hr class='vis-separator'>", unsafe_allow_html=True)
 
-        kpkvk_source = fin_measures[
-            fin_measures["_finance_kpkvk"].astype(str).str.strip() != ""
-        ].copy() if not fin_measures.empty else pd.DataFrame()
-        if not kpkvk_source.empty:
-            kpkvk_table = (
-                kpkvk_source
-                .groupby("_finance_kpkvk", dropna=False)
-                .agg(
-                    Заходів=("code", "nunique"),
-                    План=("_finance_plan_bln", lambda values: values.dropna().sum() if values.notna().any() else None),
-                    Факт=("_finance_fact_bln", lambda values: values.dropna().sum() if values.notna().any() else None),
+        if not fin_measures.empty:
+            plan_review = fin_measures.loc[fin_measures["_finance_plan_review"].map(bool)]
+            for _, row in plan_review.iterrows():
+                st.caption(
+                    f"План потребує звірки · {row['code']} · КПКВК {row['_finance_kpkvk']} · "
+                    f"у СМ зазначено «{row['_finance_plan_review']}»."
                 )
-                .reset_index()
-                .rename(columns={"_finance_kpkvk": "КПКВК"})
-                .sort_values("Заходів", ascending=False)
-                .reset_index(drop=True)
-            )
+        kpkvk_table = dashboard_finance_v2.budget_program_ranking(fin_measures, selected_kpkvk)
+        if not kpkvk_table.empty:
             kpkvk_table.index = kpkvk_table.index + 1
             kpkvk_display = kpkvk_table.copy()
             kpkvk_display[f"План {finance_year} (млрд грн)"] = kpkvk_display["План"].apply(_finance_amount_text)
@@ -4794,6 +4800,7 @@ if finance_context is not None:
             render_dashboard_table(
                 kpkvk_display[[
                     "КПКВК",
+                    "Бюджетна програма",
                     "Заходів",
                     f"План {finance_year} (млрд грн)",
                     f"Факт {finance_year} (млрд грн)",
@@ -4804,13 +4811,14 @@ if finance_context is not None:
                 header_alignment="center",
                 column_alignments={
                     "КПКВК": "center",
+                    "Бюджетна програма": "left",
                     "Заходів": "center",
                     f"План {finance_year} (млрд грн)": "center",
                     f"Факт {finance_year} (млрд грн)": "center",
                 },
             )
             st.caption(
-                "Кожен захід у межах КПКВК враховано один раз; суми обчислено за числовими значеннями."
+                "Кожен захід враховано один раз у кожній пов’язаній програмі. План і факт за спільними КПКВК без розподілу сум показано лише в загальному підсумку."
             )
         else:
             st.info("КПКВК за обраними параметрами не визначено.")
@@ -5403,9 +5411,14 @@ def _render_indicator_trajectory_section():
             hovertemplate="Орієнтир 2034: %{y:.2f}<extra></extra>",
         ))
 
+    years_in_chart = {*PLAN_YEARS, *actual, *required}
+    if t28 is not None:
+        years_in_chart.add(2028)
+    if t34 is not None:
+        years_in_chart.add(2034)
     fig.update_layout(
         height=470,
-        xaxis=dict(title="Рік", dtick=1),
+        xaxis=dict(title="Рік", dtick=1, range=[min(years_in_chart) - 0.35, max(years_in_chart) + 0.35]),
         yaxis=dict(title=clean(row.get("unit")) or "Значення"),
         legend=dict(
             orientation="h", yanchor="bottom", y=1.03, xanchor="left", x=0

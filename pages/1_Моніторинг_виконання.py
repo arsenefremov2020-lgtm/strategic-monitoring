@@ -6,7 +6,7 @@ import pandas as pd
 import streamlit as st
 from core.data_types import prepare_monitoring_payload
 from core.db import get_supabase_client
-from core.deputies import get_deputy_for_ssp
+from core.deputies import get_deputy_minister_by_main_ssp
 from core.ui import load_css, render_readonly_table
 from core.config import FILE_PATH, PLAN_YEARS, SHEET_NAME
 from core.excel_loader import read_excel_sheet
@@ -1597,7 +1597,7 @@ locked_cols_per_row = {}   # code -> list of column names that must be disabled
 
 for _, row in filtered_measures.iterrows():
     code = raw_value(row.get("code", ""))
-    deputy = get_deputy_for_ssp(extract_ssp_index(row.get("resp_main", "")))
+    deputy = get_deputy_minister_by_main_ssp(row.get("resp_main", ""))
 
     # Чи є вже подана заявка? Автоуспадковане «так/Виконано» є лише
     # підстановкою для відображення та розрахунків: воно НЕ блокує реальне

@@ -16,6 +16,10 @@ from core import dashboard_breakdowns as dashboard_breakdowns_v2
 from core import dashboard_filters as dashboard_filters_v2
 from core import dashboard_finance as dashboard_finance_v2
 from core.dashboard_goal_view import render_goal_comparison
+from core.indicator_direction import (
+    indicator_binary_figure, indicator_binary_scale, indicator_binary_targets,
+    indicator_direction_figure, indicator_direction_targets,
+)
 from core import dashboard_sources as dashboard_sources_v3
 from core import dashboard_portfolio as dashboard_portfolio_v1
 from core.dashboard_portfolio_ui import render_portfolio_overview
@@ -999,9 +1003,8 @@ def unique_clean_values(series):
 
 
 def get_all_department_values(row):
-    """Dashboard organizational ownership: main executor only."""
-    value = clean(row.get("department")) or clean(row.get("resp_main"))
-    return [value] if value else []
+    """Dashboard organizational ownership includes all main executors."""
+    return [f"ССП {index}" for index in dashboard_filters_v2.main_ssp_indices(row)]
 
 
 def split_department_indices(value):
@@ -1030,7 +1033,7 @@ def add_deputy_by_ssp_column(df):
         data["main_ssp"] = ""
         data["deputy_minister_by_ssp"] = ""
         return data
-    data["main_ssp"] = data.apply(dashboard_filters_v2.main_ssp_index, axis=1)
+    data["main_ssp"] = data.apply(dashboard_filters_v2.main_ssp_key, axis=1)
     data["deputy_minister_by_ssp"] = data.apply(dashboard_filters_v2.main_ssp_deputy, axis=1)
     return data
 
@@ -1172,13 +1175,16 @@ def weighted_failure_group(active, group_cols):
     )
 
 
-def explode_departments(active):
+def explode_departments(active, selected_ssp=None):
+    allowed = {f"ССП {index}" for index in (selected_ssp or [])}
     rows = []
     for _, row in active.iterrows():
         departments = get_all_department_values(row)
         if not departments:
             departments = ["Не визначено"]
         for dep in departments:
+            if allowed and dep not in allowed:
+                continue
             item = row.to_dict()
             item["ssp_department"] = dep
             rows.append(item)
@@ -1497,7 +1503,7 @@ years_options = list(PLAN_YEARS)
 quarters_options = ["I", "II", "III", "IV"]
 
 department_indices_options = sorted(
-    {clean(value) for value in measures_all.get("main_ssp", pd.Series(dtype=str)).tolist() if clean(value)},
+    {index for _, row in measures_all.iterrows() for index in dashboard_filters_v2.main_ssp_indices(row)},
     key=lambda x: int(x) if x.isdigit() else 9999,
 )
 
@@ -2323,16 +2329,14 @@ def _build_dashboard_context(pairs_for_calc):
     goal_comparison = dashboard_breakdowns_v2.aggregate_objects(period_results, object_type="goal")
     task_comparison = dashboard_breakdowns_v2.aggregate_objects(period_results, object_type="task")
     ssp_comparison = dashboard_breakdowns_v2.ssp_summary(
-        period_results, base_results=base_period_results
+        period_results, selected_department_indices, base_results=base_period_results
     )
     deputy_comparison = dashboard_breakdowns_v2.deputy_summary(period_results, selected_deputies)
     dynamics_shared = dashboard_breakdowns_v2.dynamics_frame(period_results)
-    execution_forecast_matrix = dashboard_breakdowns_v2.execution_forecast_matrix(active, group_col="department")
-    execution_forecast_diagnostics = dashboard_breakdowns_v2.execution_forecast_diagnostics(
-        active, group_col="department"
-    )
-
-    dep_active = explode_departments(active)
+    dep_active = explode_departments(active, selected_department_indices)
+    forecast_rows = dep_active.assign(department=dep_active.get("ssp_department"))
+    execution_forecast_matrix = dashboard_breakdowns_v2.execution_forecast_matrix(forecast_rows)
+    execution_forecast_diagnostics = dashboard_breakdowns_v2.execution_forecast_diagnostics(forecast_rows)
     if not dep_active.empty:
         dep_progress = (
             dep_active.groupby("ssp_department", dropna=False)
@@ -2708,13 +2712,13 @@ def _high_risk_insight_text(subject, row):
     )
 
 
-def _missing_data_by_department(active):
+def _missing_data_by_department(active, selected_ssp=None):
     """Rank main SSPs by active measures missing the current-quarter submission."""
     columns = ["ssp_department", "Заходів_без_даних"]
     if active is None or active.empty:
         return pd.DataFrame(columns=columns)
 
-    departments = explode_departments(active)
+    departments = explode_departments(active, selected_ssp)
     if departments.empty or "missing_required_submission" not in departments.columns:
         return pd.DataFrame(columns=columns)
 
@@ -3488,7 +3492,7 @@ if snapshot_context is not None and snapshot_monitoring_available:
             insight_count += 1
 
         department_threats = _high_risk_groups(
-            explode_departments(active),
+            explode_departments(active, selected_department_indices),
             ["ssp_department"],
         )
         for _, row in department_threats.head(3).iterrows():
@@ -3501,7 +3505,7 @@ if snapshot_context is not None and snapshot_monitoring_available:
             )
             insight_count += 1
 
-        missing_departments = _missing_data_by_department(active)
+        missing_departments = _missing_data_by_department(active, selected_department_indices)
         for _, row in missing_departments.head(3).iterrows():
             department = escape(
                 clean(row.get("ssp_department", "")) or "Не визначено"
@@ -3757,6 +3761,13 @@ def _render_goal_achievement_matrices(snapshot_pairs_for_matrix):
             matrix_snapshot = _build_matrix_snapshot(snapshot_pairs_for_matrix)
             matrix_rows = dashboard_matrices_v1.matrix_dataset(matrix_snapshot, grouping)
             group_columns = dashboard_matrices_v1.all_groups(_structural_portfolio, grouping)
+            selected_groups = (
+                {f"ССП {index}" for index in selected_department_indices}
+                if grouping == dashboard_matrices_v1.GROUP_SSP else set(selected_deputies)
+            )
+            if selected_groups:
+                group_columns = [group for group in group_columns if group in selected_groups]
+                matrix_rows = matrix_rows[matrix_rows["group"].isin(selected_groups)]
 
         goal_rows = matrix_rows[matrix_rows["goal_code"].eq(code)].copy()
         if goal_rows.empty:
@@ -3769,15 +3780,14 @@ def _render_goal_achievement_matrices(snapshot_pairs_for_matrix):
                 st.info("Недостатньо даних для мозаїчної матриці.")
             else:
                 fig = px.treemap(
-                    mosaic, path=["task", "group", "status"], values="measure_count",
+                    mosaic, path=["task", "group", "status"], values="measure_weight",
                     color="status",
                     color_discrete_map={status: dashboard_matrices_v1.status_color(status) for status in mosaic["status"].unique()},
-                    hover_data={"measure_count": True},
-                    labels={"task": "Завдання", "group": grouping, "status": "Статус", "measure_count": "Заходів"},
+                    labels={"task": "Завдання", "group": grouping, "status": "Статус", "measure_weight": "Вага заходів"},
                 )
                 fig.update_traces(
-                    texttemplate="%{label}<br>%{value}",
-                    hovertemplate="%{label}<br>Заходів: %{value}<extra></extra>",
+                    texttemplate="%{label}",
+                    hovertemplate="%{label}<br>Вага заходів: %{value:.2~f}<extra></extra>",
                     marker=dict(line=dict(color="#FFFFFF", width=1.5)),
                 )
                 fig.update_layout(height=max(440, min(760, 360 + len(mosaic) * 7)), margin=dict(l=8, r=8, t=24, b=8))
@@ -4073,7 +4083,7 @@ if breakdown_context is not None:
     with breakdown_content:
         st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.markdown('<div class="section-title" style="margin-top:0;">Структура ризиків за самостійними структурними підрозділами</div>', unsafe_allow_html=True)
-        st.caption("Кожен захід віднесено лише до ССП — головного виконавця; співвиконавці не дублюють ризик.")
+        st.caption("Спільний захід враховано у кожного головного виконавця. Ризик у підсумку плану рахують один раз за заходом.")
         stacked = dep_active.groupby(["ssp_department", "auto_risk"]).size().reset_index(name="Кількість") if not dep_active.empty else pd.DataFrame()
         stacked_vis = stacked[stacked["auto_risk"] != "Не оцінюється"].copy() if not stacked.empty else pd.DataFrame()
         if stacked_vis.empty:
@@ -4926,7 +4936,7 @@ if breakdown_context is not None:
 
 # Shared-v3 regression contracts retained in code after removing the user-facing methodology block:
 # Перенесений historical result не створює нового increment; trajectory remains observation-based.
-# Для організаційних агрегатів кожен захід належить лише ССП — головному виконавцю.
+# Для організаційних агрегатів спільний захід відображається у кожного головного виконавця, а його вага ділиться між ними порівну.
 # Повна таблиця заходів у зрізі — shared v3 fields.
 if breakdown_context is not None:
     _activate_dashboard_context(breakdown_context)
@@ -5234,13 +5244,6 @@ def _render_indicator_trajectory_section():
         '<div class="section-title">Траєкторія індикаторів стратегічних цілей і завдань</div>',
         unsafe_allow_html=True,
     )
-    st.markdown(
-        '<div class="section-subtitle">Синя лінія — фактичні значення. '
-        'Помаранчева — необхідна траєкторія від останнього доступного історичного '
-        'факту до орієнтирів 2028/2034. Нові факти, подані через систему '
-        'моніторингу, не змінюють її стартову точку.</div>',
-        unsafe_allow_html=True,
-    )
     if indicators.empty:
         st.info(
             "За застосованими фільтрами індикаторів Цілей/Завдань не знайдено."
@@ -5259,6 +5262,28 @@ def _render_indicator_trajectory_section():
         key="dashboard_indicator_trajectory_choice",
     )
     row = indicators.iloc[int(chosen)]
+    fact_unit, binary_meanings = indicator_binary_scale(row.get("unit"))
+    binary_targets = indicator_binary_targets(row)
+    direction_targets = indicator_direction_targets(row)
+    if binary_meanings:
+        st.markdown("**Планова оцінка динаміки (0/1)**")
+        st.caption(f"0 — {binary_meanings[0]}. 1 — {binary_meanings[1]}.")
+        if binary_targets:
+            render_plotly_chart(indicator_binary_figure(binary_targets, binary_meanings), use_container_width=True)
+        elif not direction_targets:
+            st.info("Для цього індикатора планових оцінок 0/1 у матриці немає.")
+    if direction_targets:
+        st.markdown("**Напрям, передбачений планом**")
+        render_plotly_chart(indicator_direction_figure(direction_targets), use_container_width=True)
+    if binary_meanings or direction_targets:
+        row = row.copy()
+        for target in (*binary_targets, *direction_targets):
+            row[target["field"]] = None
+        if binary_meanings:
+            row["unit"] = fact_unit
+            # The strategic columns on this scale represent codes, not levels.
+            row["strategic_target_2028"] = None
+            row["strategic_target_2034"] = None
     (
         actual,
         required,
@@ -5272,11 +5297,27 @@ def _render_indicator_trajectory_section():
     ) = _build_indicator_trajectory(row)
 
     if not actual and t28 is None and t34 is None:
+        if binary_meanings or direction_targets:
+            return
         st.info(
             "Для цього індикатора немає числових даних, які можна коректно "
             "побудувати на лінійному графіку."
         )
         return
+
+    if binary_meanings:
+        st.markdown("**Фактичні значення показника**")
+    elif direction_targets:
+        st.markdown("**Числові факти й орієнтири**")
+        st.caption("Синя лінія показує факти. Помаранчева веде до числового орієнтира, якщо його задано.")
+    else:
+        st.markdown(
+            '<div class="section-subtitle">Синя лінія — фактичні значення. '
+            'Помаранчева — необхідна траєкторія від останнього доступного історичного '
+            'факту до орієнтирів 2028/2034. Нові факти, подані через систему '
+            'моніторингу, не змінюють її стартову точку.</div>',
+            unsafe_allow_html=True,
+        )
 
     fact_color = "#005BBB"
     required_color = "#E66A00"
@@ -5395,7 +5436,7 @@ def _render_indicator_trajectory_section():
         rate_bits.append(
             f"потрібний середньорічний темп {sy}–{ey}: {rate*100:+.2f}%"
         )
-    if anchor_year is not None and anchor_value is not None:
+    if not binary_meanings and anchor_year is not None and anchor_value is not None:
         rate_bits.insert(
             0,
             f"базова точка необхідної траєкторії: історичний факт {anchor_year} = "

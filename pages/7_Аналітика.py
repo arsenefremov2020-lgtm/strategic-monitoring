@@ -15,7 +15,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 
 from core.period_locks import exclude_locked_periods
 from core.db import fetch_all
-from core.deputies import get_deputies_by_ssp
+from core.deputies import get_deputy_minister_by_main_ssp, split_department_indices
 from core.ui import render_readonly_table
 from core import exports as core_exports
 from core.exports import fig_png_bytes
@@ -312,8 +312,8 @@ def base_measures(strat_df):
     measures["task_name"] = measures["task_code"].map(task_names).fillna(measures.get("parent_task_name", ""))
     measures["start_num"] = measures.get("start_period", pd.Series(index=measures.index)).apply(parse_period)
     measures["end_num"] = measures.get("end_period", pd.Series(index=measures.index)).apply(parse_period)
-    measures["ssp_index"] = measures.get("resp_main", pd.Series("", index=measures.index)).apply(extract_ssp_index)
-    measures["deputy_minister"] = measures["ssp_index"].map(get_deputies_by_ssp()).fillna("")
+    measures["ssp_index"] = measures["resp_main"].map(split_department_indices)
+    measures["deputy_minister"] = measures["resp_main"].map(get_deputy_minister_by_main_ssp)
     return measures
 
 
@@ -612,9 +612,13 @@ measures_all = base_measures(strat_df)
 if measures_all.empty:
     st.warning("У стратегічній матриці не знайдено заходів для аналізу."); render_footer(); st.stop()
 
-ssp_options_df = measures_all[["ssp_index", "department"]].dropna().drop_duplicates().sort_values("ssp_index")
-ssp_options = [raw_value(x) for x in ssp_options_df["ssp_index"] if raw_value(x)]
-ssp_labels = {raw_value(r["ssp_index"]): raw_value(r["department"]) for _, r in ssp_options_df.iterrows() if raw_value(r["ssp_index"])}
+ssp_options_df = measures_all[["ssp_index", "department"]].explode("ssp_index").dropna().drop_duplicates().sort_values("ssp_index")
+ssp_options = list(dict.fromkeys(raw_value(x) for x in ssp_options_df["ssp_index"] if raw_value(x)))
+ssp_labels = {}
+for _, row in ssp_options_df.iterrows():
+    for label in re.split(r"[,;\n]+", raw_value(row["department"])):
+        if split_department_indices(label) == [row["ssp_index"]]:
+            ssp_labels.setdefault(row["ssp_index"], label.strip())
 goal_rows = measures_all[["goal_code","strategic_goal"]].drop_duplicates().sort_values("goal_code")
 goal_options = {raw_value(r["goal_code"]): f"{raw_value(r['goal_code'])} {raw_value(r['strategic_goal'])}" for _, r in goal_rows.iterrows() if raw_value(r["goal_code"])}
 task_rows = measures_all[["task_code","task_name"]].drop_duplicates().sort_values("task_code")
@@ -712,6 +716,8 @@ metrics.update({"attention_count":attention.get("count",0),"attention_type":atte
 goal_progress = analytics_calculations.build_analytics_goal_summary(period_results, active)
 task_progress = analytics_calculations.build_analytics_task_summary(period_results, active)
 dep_progress = analytics_calculations.build_analytics_ssp_summary(period_results, active, base_results=ssp_base_results)
+if selected_ssp and not dep_progress.empty:
+    dep_progress = dep_progress[dep_progress["ssp_index"].isin(selected_ssp)]
 product_progress = analytics_calculations.aggregate_product_progress(period_results, active)
 status_counts = aggregate_status(active); period_dynamics = analytics_calculations.build_analytics_dynamics(period_results)
 

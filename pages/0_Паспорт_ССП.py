@@ -29,7 +29,7 @@ from core.access import (
 )
 from core.strategic_data import load_strat_matrix
 from core.closeouts import load_manual_closeouts
-from core.deputies import get_deputy_for_ssp
+from core.deputies import get_deputy_for_ssp, split_department_indices
 from core.exports import write_styled_excel
 from config.users import get_users_by_ssp_index
 from config.roles import (
@@ -98,16 +98,17 @@ requests_df = monitoring_data.load_monitoring_requests()
 manual_closeouts = load_manual_closeouts()
 
 measures_all = strat_df[strat_df["object_type"].astype(str) == "measure"].copy()
-measures_all["_ssp"] = measures_all["resp_main"].map(extract_ssp_index)
+measures_all["_ssp"] = measures_all["resp_main"].map(split_department_indices)
 
 _all_ssp_indexes = sorted(
-    {i for i in measures_all["_ssp"] if i}, key=lambda v: int(v)
+    {index for indices in measures_all["_ssp"] for index in indices}, key=lambda v: int(v)
 )
 _ssp_labels = {}
 for _, m in measures_all.iterrows():
-    idx = m["_ssp"]
-    if idx and idx not in _ssp_labels:
-        _ssp_labels[idx] = clean(m.get("resp_main"))
+    for label in re.split(r"[,;\n]+", clean(m.get("resp_main"))):
+        indices = split_department_indices(label)
+        if len(indices) == 1:
+            _ssp_labels.setdefault(indices[0], label.strip())
 
 # Доступні ССП: свої — за замовчуванням; повний перелік — для ролей із
 # повним доступом або після стандартної кнопки «Переглянути загальну
@@ -217,7 +218,7 @@ st.markdown("</div>", unsafe_allow_html=True)
 # 2) ЗВЕДЕННЯ ПО ЗАХОДАХ
 # ------------------------------------------------------------
 
-measures = measures_all[measures_all["_ssp"] == ssp_index].copy()
+measures = measures_all[measures_all["_ssp"].map(lambda indices: ssp_index in indices)].copy()
 
 ssp_requests = pd.DataFrame()
 if not requests_df.empty:
@@ -464,14 +465,15 @@ if _co_toggle:
         for _, m in _co_measures.iterrows():
             code = clean(m.get("code"))
             name = clean(m.get("name"))
-            _main_idx = extract_ssp_index(m.get("resp_main"))
-            _main_label = _ssp_labels.get(_main_idx, f"ССП №{_main_idx}")
+            _main_indices = split_department_indices(m.get("resp_main"))
+            _main_label = ", ".join(_ssp_labels.get(index, f"ССП №{index}") for index in _main_indices)
             _contacts = []
-            for u in (get_users_by_ssp_index(_main_idx) or {}).values():
-                if clean(u.get("role")) == ROLE_SSP:
-                    _nm = clean(u.get("full_name")) or clean(u.get("email"))
-                    _em = clean(u.get("email"))
-                    _contacts.append(f"{_nm}" + (f" · {_em}" if _em else ""))
+            for index in _main_indices:
+                for u in (get_users_by_ssp_index(index) or {}).values():
+                    if clean(u.get("role")) == ROLE_SSP:
+                        _nm = clean(u.get("full_name")) or clean(u.get("email"))
+                        _em = clean(u.get("email"))
+                        _contacts.append(f"{_nm}" + (f" · {_em}" if _em else ""))
             _contact_txt = "\n".join(_contacts) if _contacts else "—"
             cells = _measure_state_cells(
                 code, m.get("measure_start_date"), m.get("measure_end_date")

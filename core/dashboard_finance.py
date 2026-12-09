@@ -4,12 +4,15 @@ The four source categories are kept distinct throughout Dashboard v2.
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pandas as pd
 
 from core import finance as core_finance
-from core.dashboard_periods import clean
+from core.config import PLAN_YEARS
+from core.dashboard_periods import clean, parse_measure_period
+from core.excel_loader import read_excel_sheet
 
 SOURCE_STATE = "Державний бюджет"
 SOURCE_MTD = "МТД / кошти партнерів"
@@ -19,6 +22,118 @@ FINANCE_SOURCE_CATEGORIES = [SOURCE_STATE, SOURCE_MTD, SOURCE_OTHER, SOURCE_NONE
 
 _MTD_KEYWORDS = ("мтд", "міжнарод", "партнер", "донор", "єс", "eu", "мбрр", "світов", "грант", "usaid", "undp", "giz", "kfw", "eib", "ebrd")
 _OTHER_KEYWORDS = ("небюдж", "власн", "фонд", "страх", "приват", "кредит", "інш")
+
+
+_PROGRAM_CODE = re.compile(r"(?<!\d)\d{7}(?!\d)")
+# Historical program verified in the Accounting Chamber report No. 27-2, 13.10.2026.
+_PROGRAM_NAMES_FALLBACK = {"1201350": "Надання грантів для створення або розвитку бізнесу"}
+
+
+def budget_program_codes(value: Any, year: int | None = None) -> tuple[str, ...]:
+    """Read plain, joint and year-specific КПКВК entries from the strategic matrix."""
+    raw = clean(value)
+    codes = tuple(dict.fromkeys(_PROGRAM_CODE.findall(raw)))
+    if year is None or len(codes) < 2:
+        return codes
+    explicit = re.findall(r"(\d{7})\s*[-–—:]\s*(20\d{2})\b", raw)
+    later = re.findall(r"(\d{7})\s*[-–—:]\s*наступн", raw, flags=re.IGNORECASE)
+    if len(explicit) == 1 and len(later) == 1 and set(codes) == {explicit[0][0], later[0]}:
+        code, first_year = explicit[0]
+        first_year = int(first_year)
+        return (code,) if year == first_year else (later[0],) if year > first_year else ()
+    return codes
+
+
+def load_budget_program_names() -> dict[str, str]:
+    """Read program names from columns C:D of the strategic workbook's КПКВК tab."""
+    names = dict(_PROGRAM_NAMES_FALLBACK)
+    try:
+        source = read_excel_sheet(sheet_name="КПКВК")
+    except (ValueError, FileNotFoundError):
+        return names
+    for code, title in source.iloc[:, 2:4].itertuples(index=False, name=None):
+        codes = budget_program_codes(code)
+        if len(codes) == 1 and clean(title):
+            names[codes[0]] = " ".join(clean(title).split())
+    return names
+
+
+def matrix_plan_amount(value: Any) -> float | None:
+    """Read numeric lines and optional explanatory parentheticals, preserving ambiguity."""
+    raw_lines = [line.strip() for line in clean(value).splitlines() if line.strip()]
+    if not raw_lines:
+        return None
+    numbers = []
+    for line in raw_lines:
+        match = re.fullmatch(r"([+-]?\d[\d \u00a0]*(?:[.,]\d+)?)\s*(?:\([^()]*\))?", line)
+        if not match:
+            return None
+        numbers.append(float(match[1].replace(" ", "").replace("\u00a0", "").replace(",", ".")))
+    return sum(numbers)
+
+
+def _needs_plan_review(raw: Any) -> bool:
+    return bool(re.search(r"\d", clean(raw))) and matrix_plan_amount(raw) is None
+
+
+def annual_finance_scope(data: pd.DataFrame, year: int, fin_index: dict) -> pd.DataFrame:
+    """Include measures scheduled in the year, plus explicit annual financial data."""
+    def included(row):
+        start = parse_measure_period(row.get("measure_start_date"))
+        end = parse_measure_period(row.get("measure_end_date"), end=True)
+        if start is not None and end is not None and start <= year * 10 + 4 and end >= year * 10 + 1:
+            return True
+        record = fin_index.get((clean(row.get("code")), str(year)), {})
+        raw = _matrix_budget(row, year)
+        if _needs_plan_review(raw):
+            return True
+        return any(matrix_plan_amount(value) is not None for value in (
+            raw, row.get(f"other_{year}"),
+            row.get(f"other_{year}_{'plan' if year == PLAN_YEARS[0] else 'forecast'}"),
+            record.get("plan_bln"), record.get("fact_bln"),
+        ))
+
+    return data if data.empty else data[data.apply(included, axis=1)].copy()
+
+
+def _matrix_budget(row, year):
+    suffix = "approved" if year == PLAN_YEARS[0] else "forecast"
+    canonical = row.get(f"budget_{year}_{suffix}")
+    return canonical if clean(canonical) else row.get(f"budget_{year}")
+
+
+def budget_program_ranking(frame: pd.DataFrame, selected=()) -> pd.DataFrame:
+    """Count each measure per program. Keep unallocated joint amounts out of program sums."""
+    columns = ["КПКВК", "Бюджетна програма", "Заходів", "План", "Факт"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    names = load_budget_program_names()
+    selected = set(selected)
+    entries = []
+    for _, row in frame.drop_duplicates("code").iterrows():
+        raw = clean(row.get("_finance_kpkvk"))
+        codes = budget_program_codes(raw)
+        if not raw:
+            continue
+        amounts = (row.get("_finance_plan_bln"), row.get("_finance_fact_bln"))
+        if len(codes) > 1:
+            amounts = (None, None)
+        for code in codes or ("",):
+            if selected and (code or raw) not in selected and raw not in selected:
+                continue
+            title = names.get(code, "Назву програми не знайдено в довіднику") if code else raw
+            entries.append((code or "—", title, row["code"], *amounts))
+    if not entries:
+        return pd.DataFrame(columns=columns)
+    data = pd.DataFrame(entries, columns=["КПКВК", "Бюджетна програма", "code", "План", "Факт"])
+    for col in ("План", "Факт"):
+        data[col] = pd.to_numeric(data[col], errors="coerce")
+    return (
+        data.groupby(["КПКВК", "Бюджетна програма"], as_index=False)
+        .agg(Заходів=("code", "nunique"), План=("План", lambda v: v.sum(min_count=1)),
+             Факт=("Факт", lambda v: v.sum(min_count=1)))
+        .sort_values(["Заходів", "КПКВК"], ascending=[False, True], ignore_index=True)
+    )
 
 
 def classify_finance_sources(row: pd.Series | dict[str, Any]) -> list[str]:
@@ -76,13 +191,17 @@ def build_finance_frame(snapshot: pd.DataFrame, year: int, fin_index: dict | Non
     rows = []
     for _, measure in snapshot.drop_duplicates(subset=["code"]).iterrows():
         code = clean(measure.get("code"))
-        record = fin_index.get((code, str(int(year)))) or fin_index.get((code, "")) or {}
+        record = fin_index.get((code, str(int(year)))) or {}
+        if not record and int(year) == PLAN_YEARS[0]:
+            record = fin_index.get((code, "")) or {}
         # Strategic-matrix annual plan stays authoritative where present.
-        matrix_plan = measure.get(f"budget_{int(year)}", measure.get(f"budget_{int(year)}_approved"))
-        matrix_plan_num = core_finance.parse_number(matrix_plan) if hasattr(core_finance, "parse_number") else None
+        matrix_plan = _matrix_budget(measure, int(year))
+        matrix_plan_num = matrix_plan_amount(matrix_plan)
         plan = matrix_plan_num if matrix_plan_num is not None else record.get("plan_bln")
         fact = record.get("fact_bln")
-        kpkvk = clean(measure.get("budget_kpkvk")) or clean(record.get("kpkvk"))
+        raw_kpkvk = clean(measure.get("budget_kpkvk")) or clean(record.get("kpkvk"))
+        codes = budget_program_codes(raw_kpkvk, int(year))
+        kpkvk = ", ".join(codes) if budget_program_codes(raw_kpkvk) else raw_kpkvk
         other_source = clean(measure.get("other_source")) or clean(record.get("other_source"))
         financial_pct = core_finance.financial_execution_percent(plan, fact)
         item = {
@@ -93,6 +212,7 @@ def build_finance_frame(snapshot: pd.DataFrame, year: int, fin_index: dict | Non
             "status": clean(measure.get("status")), "kpkvk": kpkvk,
             "budget_kpkvk": kpkvk, "other_source": other_source,
             "plan_bln": plan, "fact_bln": fact,
+            "plan_review": clean(matrix_plan) if matrix_plan_num is None and plan is None and _needs_plan_review(matrix_plan) else "",
             "financial_execution_pct": financial_pct,
             "execution_score": measure.get("execution_score"),
             "elasticity": core_finance.financial_elasticity(financial_pct, measure.get("execution_score")),

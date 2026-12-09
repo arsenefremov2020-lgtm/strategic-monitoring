@@ -264,6 +264,7 @@ def make_period_context(
     quarter: Any,
     *,
     locked_periods: Iterable[tuple[Any, Any]] | None = None,
+    as_of=None,
 ) -> PeriodContext:
     y = int(float(year))
     q = quarter_to_roman(quarter)
@@ -273,7 +274,8 @@ def make_period_context(
         quarter=q,
         quarter_num=q_num,
         period_num=period_number(y, q),
-        monitoring_conducted=monitoring_conducted(y, q, locked_periods),
+        monitoring_conducted=(as_of is None or (y, q_num) <= _calendar_ceiling(as_of))
+        and monitoring_conducted(y, q, locked_periods),
     )
 
 

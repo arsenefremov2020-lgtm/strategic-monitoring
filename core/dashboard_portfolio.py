@@ -11,7 +11,7 @@ import pandas as pd
 
 from config.npa_documents import CANONICAL_NPA_DOCUMENTS, normalize_for_match
 from core import dashboard_filters
-from core.dashboard_finance import classify_finance_sources
+from core.dashboard_finance import budget_program_codes, classify_finance_sources
 from core.dashboard_periods import clean
 
 
@@ -111,7 +111,7 @@ def build_portfolio_summary(portfolio: pd.DataFrame) -> dict[str, Any]:
         key=lambda value: int(value) if str(value).isdigit() else 9999,
     )
     deputies = _unique_clean(
-        dashboard_filters.main_ssp_deputy(row) for _, row in data.iterrows()
+        deputy for _, row in data.iterrows() for deputy in dashboard_filters.main_ssp_deputies(row)
     )
     goals = _coded_labels(data, "parent_goal_code", "parent_goal_name")
     tasks = _coded_labels(data, "parent_task_code", "parent_task_name")
@@ -235,9 +235,12 @@ def build_portfolio_navigation(portfolio: pd.DataFrame) -> dict[str, list[dict[s
 
         ssp_code = dashboard_filters.main_ssp_index(row)
         add_measure(ssps, ssp_code, measure, code=ssp_code, label=f"ССП {ssp_code}")
-        add_measure(extras["deputies"], dashboard_filters.main_ssp_deputy(row), measure)
+        for deputy in dashboard_filters.main_ssp_deputies(row):
+            add_measure(extras["deputies"], deputy, measure)
         add_measure(extras["product_types"], clean(row.get("product_type")), measure)
-        add_measure(extras["kpkvk"], clean(row.get("budget_kpkvk")), measure)
+        program = clean(row.get("budget_kpkvk"))
+        for code in budget_program_codes(program) or (program,):
+            add_measure(extras["kpkvk"], code, measure)
         for value in {clean(source) for source in classify_finance_sources(row)}:
             add_measure(extras["financing"], value, measure)
 

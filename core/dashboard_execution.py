@@ -145,6 +145,7 @@ def build_quarter_snapshot(
     *,
     locked_periods: Iterable[tuple[Any, Any]] | None = None,
     approved_only: bool = True,
+    as_of=None,
 ) -> pd.DataFrame:
     """Single source of truth for one reporting quarter under v3 semantics.
 
@@ -153,7 +154,7 @@ def build_quarter_snapshot(
     status remains ``Не подано`` and coverage is penalized. That carried result
     is never treated as a new trajectory observation.
     """
-    ctx = make_period_context(year, quarter, locked_periods=locked_periods)
+    ctx = make_period_context(year, quarter, locked_periods=locked_periods, as_of=as_of)
     measures = _measure_rows(strat_df)
     if measures.empty:
         return pd.DataFrame()

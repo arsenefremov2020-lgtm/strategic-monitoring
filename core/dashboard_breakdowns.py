@@ -7,7 +7,7 @@ import pandas as pd
 
 from core.dashboard_execution import hierarchy_for_period, plan_scores
 from core.dashboard_filters import (
-    apply_stable_cohort, expand_ssp_rows, main_ssp_deputy, main_ssp_index, stable_cohort_codes,
+    apply_stable_cohort, expand_ssp_rows, main_ssp_deputies, main_ssp_deputy, main_ssp_index, stable_cohort_codes,
 )
 from core.dashboard_periods import clean, period_number, quarter_to_roman
 from core.dashboard_risk import attach_risk, risk_summary
@@ -49,6 +49,7 @@ def build_period_results(
     locked_periods=None,
     stable_statuses: Iterable[Any] | None = None,
     period_sources: dict[tuple[int, str], dict[str, Any]] | None = None,
+    as_of=None,
 ) -> dict[tuple[int, str], dict[str, Any]]:
     """Build one shared snapshot per selected quarter, then aggregate later.
 
@@ -77,7 +78,7 @@ def build_period_results(
     def _snapshot_for(key: tuple[int, str]) -> pd.DataFrame:
         src_strat, src_requests, src_locked = _source_for(key)
         return hierarchy_for_period(
-            src_strat, src_requests, key[0], key[1], locked_periods=src_locked
+            src_strat, src_requests, key[0], key[1], locked_periods=src_locked, as_of=as_of
         )["snapshot"]
 
     snapshots: dict[tuple[int, str], pd.DataFrame] = {key: _snapshot_for(key) for key in ordered}
@@ -132,6 +133,10 @@ def aggregate_plan(results: dict[tuple[int, str], dict[str, Any]]) -> dict[str, 
     return output
 
 
+def _goal_reporting_label(row) -> str:
+    return f"{row['quarter']} кв. {row['year']}"
+
+
 def aggregate_objects(results: dict, *, object_type: str = "goal") -> pd.DataFrame:
     if object_type not in {"goal", "task"}:
         raise ValueError("object_type must be goal or task")
@@ -159,6 +164,9 @@ def aggregate_objects(results: dict, *, object_type: str = "goal") -> pd.DataFra
             row[f"average_{metric}"] = float(valid.mean()) if not valid.empty else None
             row[f"latest_{metric}"] = float(valid.iloc[-1]) if not valid.empty else None
             row[f"change_{metric}"] = float(valid.iloc[-1] - valid.iloc[0]) if len(valid) >= 2 else None
+            if object_type == "goal":
+                row[f"first_period_{metric}"] = _goal_reporting_label(valid_group.iloc[0]) if len(valid) else ""
+                row[f"latest_period_{metric}"] = _goal_reporting_label(valid_group.iloc[-1]) if len(valid) else ""
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -403,7 +411,7 @@ def ssp_summary(
     return display.merge(impact[[c for c in keep if c in impact.columns]], on="ssp", how="left")
 
 
-def deputy_period_frame(results: dict) -> pd.DataFrame:
+def deputy_period_frame(results: dict, selected: Iterable[str] = ()) -> pd.DataFrame:
     """Aggregate by Deputy derived from canonical range-level main SSP ownership."""
     rows = []
     ownership = canonical_ssp_ownership(results)
@@ -412,15 +420,17 @@ def deputy_period_frame(results: dict) -> pd.DataFrame:
         if snap is None or snap.empty:
             continue
         data = _canonicalize_snapshot_ownership(snap, ownership)
-        data["_deputy_main"] = data.apply(main_ssp_deputy, axis=1)
-        for deputy, group in data.groupby("_deputy_main", dropna=False):
-            deputy = clean(deputy) or "Заступника не визначено"
+        data["_deputy_main"] = data.apply(main_ssp_deputies, axis=1)
+        data = data.explode("_deputy_main")
+        if selected:
+            data = data[data["_deputy_main"].isin(selected)]
+        for deputy, group in data.groupby("_deputy_main"):
             rows.append({"deputy": deputy, "year": year, "quarter": quarter, **_group_period_metrics(group)})
     return pd.DataFrame(rows)
 
 
-def deputy_summary(results: dict) -> pd.DataFrame:
-    return _summarize_group_frame(deputy_period_frame(results), "deputy")
+def deputy_summary(results: dict, selected: Iterable[str] = ()) -> pd.DataFrame:
+    return _summarize_group_frame(deputy_period_frame(results, selected), "deputy")
 
 def execution_forecast_matrix(snapshot: pd.DataFrame, *, group_col: str = "department") -> pd.DataFrame:
     """Group data for the Execution × Forecast matrix.

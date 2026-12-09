@@ -255,7 +255,9 @@ def build_presentation_html(
     )
     kpkvk_html = "".join(
         '<div class="pres-kpkvk-row" style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid rgba(255,255,255,.06);">'
+        f'<span style="flex:1;min-width:0;padding-right:12px;">'
         f'<span style="font-size:14px;font-weight:800;color:#FFD500;">{_e(row.get("code"))}</span>'
+        f'<br><span style="font-size:11px;color:rgba(255,255,255,.8);">{_e(row.get("name"))}</span></span>'
         f'<span style="font-size:12px;color:rgba(255,255,255,.5);">{_e(row.get("count_text"))}</span>'
         f'<span style="font-size:12px;color:rgba(255,255,255,.7);font-weight:700;">{_e(row.get("budget_text"))}</span>'
         '</div>'

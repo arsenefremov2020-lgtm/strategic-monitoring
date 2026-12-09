@@ -1142,7 +1142,7 @@ def build_presentation_pdf(presentation_payload: dict) -> bytes | None:
         left_h = source_header_h + len(groups) * source_item_h + 24.0 + budget_h
         kpkvk_rows = list(slide.get("kpkvk_rows") or [])[:6]
         right_header_h = 13.2 + 20.0
-        kpkvk_row_h = 20.0 + 16.8
+        kpkvk_row_h = 50.0
         right_h = right_header_h + max(15.6, len(kpkvk_rows) * kpkvk_row_h)
         grid_h = max(left_h, right_h)
         total_h = section_h + h2_h + hsub_h + 36.0 + grid_h
@@ -1241,6 +1241,11 @@ def build_presentation_pdf(presentation_payload: dict) -> bytes | None:
                 row.get("budget_text", ""), right_x, row_top,
                 font=font_b, size=12, line_height=14.4,
                 color=blend(_PRES_WHITE, 0.70), align="right", width=col_w,
+            )
+            draw_text_block(
+                row.get("name", ""), right_x, row_top + 17.0, col_w,
+                font=font_r, size=10, line_height=11.5, max_lines=2, ellipsis=True,
+                color=blend(_PRES_WHITE, 0.78),
             )
             rcur += kpkvk_row_h
             line_top(right_x, rcur, right_x + col_w, color=blend(_PRES_WHITE, 0.06))

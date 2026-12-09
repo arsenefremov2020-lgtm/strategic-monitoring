@@ -6,9 +6,9 @@ from typing import Any, Iterable
 
 import pandas as pd
 
-from core.dashboard_finance import classify_finance_sources
+from core.dashboard_finance import budget_program_codes, classify_finance_sources
 from core.dashboard_periods import clean
-from core.deputies import UNASSIGNED_DEPUTY, get_deputy_for_ssp, matches_deputies
+from core.deputies import UNASSIGNED_DEPUTY, deputy_names, get_deputy_for_ssp, matches_deputies
 
 
 def split_ssp(value: Any) -> set[str]:
@@ -34,6 +34,10 @@ def main_ssp_deputy(row: pd.Series | dict[str, Any]) -> str:
     ssp = main_ssp_index(row)
     deputy = get_deputy_for_ssp(ssp) if ssp else ""
     return clean(deputy) or UNASSIGNED_DEPUTY
+
+
+def main_ssp_deputies(row: pd.Series | dict[str, Any]) -> list[str]:
+    return sorted(deputy_names(main_ssp_deputy(row)))
 
 
 def measure_ssp_memberships(row: pd.Series | dict[str, Any]) -> set[str]:
@@ -74,7 +78,12 @@ def filter_measures(
 
     _isin("parent_goal_code", goals); _isin("parent_task_code", tasks); _isin("code", measure_codes)
     _isin("product_type", product_types)
-    _isin("status", statuses); _isin("budget_kpkvk", kpkvk)
+    _isin("status", statuses)
+    wanted_kpkvk = {clean(v) for v in (kpkvk or []) if clean(v)}
+    if wanted_kpkvk and "budget_kpkvk" in data:
+        data = data[data["budget_kpkvk"].map(lambda v: bool(
+            wanted_kpkvk.intersection({clean(v), *budget_program_codes(v)})
+        ))].copy()
 
     wanted_deputies = {clean(v) for v in (deputies or []) if clean(v)}
     if wanted_deputies:

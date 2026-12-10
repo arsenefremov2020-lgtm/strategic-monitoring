@@ -634,258 +634,263 @@ header[data-testid="stHeader"] {
     unsafe_allow_html=True,
 )
 
-raw_df = load_strat_matrix()
-measures_all = raw_df[raw_df["object_type"].astype(str).str.strip().eq("measure")].copy()
-measures_scoped = filter_actions_for_user(measures_all, current_user, page_key=PAGE_KEY)
-requests_all = monitoring_data.load_monitoring_requests()
-measure_requests = monitoring_data.measures_only(requests_all)
-registry = _load_npa_registry()
-doc_options = _document_options_from_matrix(measures_all)
 
-try:
-    reporting_year, reporting_quarter = dashboard_periods_v3.current_reporting_period(measure_requests)
-except Exception as exc:
-    log_cosmetic_error("Визначення поточного звітного періоду", exc)
-    reporting_year, reporting_quarter = 2026, "I"
-default_year = reporting_year if reporting_year in YEAR_OPTIONS else YEAR_OPTIONS[0]
+@st.fragment
+def render_page_content():
+    raw_df = load_strat_matrix()
+    measures_all = raw_df[raw_df["object_type"].astype(str).str.strip().eq("measure")].copy()
+    measures_scoped = filter_actions_for_user(measures_all, current_user, page_key=PAGE_KEY)
+    requests_all = monitoring_data.load_monitoring_requests()
+    measure_requests = monitoring_data.measures_only(requests_all)
+    registry = _load_npa_registry()
+    doc_options = _document_options_from_matrix(measures_all)
 
-st.session_state.setdefault("npa_doc_search", "")
-st.session_state.setdefault("npa_doc_selected", "")
-st.session_state.setdefault("npa_year_selected", default_year)
+    try:
+        reporting_year, reporting_quarter = dashboard_periods_v3.current_reporting_period(measure_requests)
+    except Exception as exc:
+        log_cosmetic_error("Визначення поточного звітного періоду", exc)
+        reporting_year, reporting_quarter = 2026, "I"
+    default_year = reporting_year if reporting_year in YEAR_OPTIONS else YEAR_OPTIONS[0]
 
-
-def _choose_ppdu():
-    st.session_state["npa_doc_search"] = ""
-    st.session_state["npa_doc_selected"] = PPDU_2026_LABEL if PPDU_2026_LABEL in doc_options else ""
+    st.session_state.setdefault("npa_doc_search", "")
+    st.session_state.setdefault("npa_doc_selected", "")
+    st.session_state.setdefault("npa_year_selected", default_year)
 
 
-with st.container(key="npa_filter_panel"):
+    def _choose_ppdu():
+        st.session_state["npa_doc_search"] = ""
+        st.session_state["npa_doc_selected"] = PPDU_2026_LABEL if PPDU_2026_LABEL in doc_options else ""
+
+
+    with st.container(key="npa_filter_panel"):
+        st.markdown(
+            '<div class="filter-title">Параметри відбору</div>',
+            unsafe_allow_html=True,
+        )
+        st.markdown(
+            '<div class="filter-subtitle npa-filter-subtitle">Документ і період</div>',
+            unsafe_allow_html=True,
+        )
+        search_query = st.text_input(
+            "Пошук за назвою / номером",
+            key="npa_doc_search",
+            placeholder="Введіть частину назви, номер або характерне слово",
+        )
+        filtered_options = _filter_document_options(doc_options, search_query, registry)
+        current_selection = raw(st.session_state.get("npa_doc_selected"))
+        if current_selection not in filtered_options:
+            if search_query and len(filtered_options) == 1:
+                st.session_state["npa_doc_selected"] = filtered_options[0]
+            elif search_query:
+                st.session_state["npa_doc_selected"] = ""
+            elif current_selection not in doc_options:
+                st.session_state["npa_doc_selected"] = ""
+
+        c_doc, c_year, c_ppdu = st.columns([4.5, 1.2, 1.4])
+        with c_doc:
+            selected_doc = st.selectbox(
+                "Оберіть документ",
+                [""] + filtered_options,
+                key="npa_doc_selected",
+                format_func=lambda value: "Оберіть документ" if not value else value,
+            )
+        with c_year:
+            selected_year = st.selectbox("Рік", YEAR_OPTIONS, key="npa_year_selected")
+        with c_ppdu:
+            st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+            st.button(
+                "🎯 ППДУ-2026",
+                use_container_width=True,
+                help=PPDU_2026_LABEL,
+                on_click=_choose_ppdu,
+            )
+        render_scope_toggle(PAGE_KEY, current_user)
+
+    if not selected_doc:
+        st.info("Оберіть документ, щоб переглянути пов’язану з ним інформацію.")
+        return
+
+    wanted_norm = normalize_for_match(selected_doc)
+    matched = measures_scoped[
+        measures_scoped.apply(
+            lambda row: _document_in_cell(row.get("source_global", ""), selected_doc)
+            or _document_in_cell(row.get("source_national", ""), selected_doc),
+            axis=1,
+        )
+    ].copy()
+    matched = matched.drop_duplicates(subset=["code"], keep="first").copy()
+
+    # Document card: exact normalized C -> D/E matching only.
+    details = _document_details(registry, selected_doc)
+    if details:
+        adopted = details.get("adoption") or "—"
+        link = _first_http_url(details.get("link"))
+        link_html = (
+            f'<a href="{escape(link, quote=True)}" target="_blank" rel="noopener noreferrer" '
+            'class="npa-document-link">'
+            'Відкрити документ ↗</a>'
+            if link else ""
+        )
+        st.markdown(
+            '<div class="section-card">'
+            '<div class="section-title">Обраний документ</div>'
+            f'<div class="npa-document-name">{escape(selected_doc)}</div>'
+            f'<div class="npa-document-meta"><b>Прийнято:</b> {escape(adopted)}</div>'
+            f'{link_html}'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            '<div class="section-card">'
+            '<div class="section-title">Обраний документ</div>'
+            f'<div class="npa-document-name">{escape(selected_doc)}</div>'
+            '<div class="npa-document-meta">Реквізити документа не знайдено у «Переліку НПА».</div>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+
+    codes = matched["code"].astype(str).str.strip().tolist() if not matched.empty else []
+    pairs = _period_pairs_for_year(selected_year, reporting_year, reporting_quarter)
+    period_results = {}
+    if codes and pairs:
+        period_sources = dashboard_sources_v3.build_period_source_overrides(
+            pairs,
+            measure_codes=codes,
+        )
+        period_results = dashboard_breakdowns_v3.build_period_results(
+            matched,
+            measure_requests,
+            pairs,
+            period_sources=period_sources,
+        )
+
+    snapshots = _latest_snapshot_by_code(period_results)
+    plan_summary = dashboard_breakdowns_v3.aggregate_plan(period_results) if period_results else {}
+    execution_kpi = plan_summary.get("execution_by_measures_latest")
+    completed_count = sum(bool(snapshots.get(code, {}).get("result_achieved")) for code in codes)
+    main_executors = {
+        raw(value) for value in matched.get("resp_main", pd.Series(dtype=object)).tolist() if raw(value)
+    }
+
+    kpi_items = [
+        {
+            "label": "Заходів",
+            "value": str(len(matched)),
+            "background": "#EAF1FF",
+            "border": "#BFD3F2",
+            "accent": "#005BBB",
+        },
+        {
+            "label": "Головних виконавців",
+            "value": str(len(main_executors)),
+            "background": "#F5F8FD",
+            "border": "#DCE4F0",
+            "accent": "#032A63",
+        },
+        {
+            "label": "Виконано заходів",
+            "value": f"{completed_count} із {len(matched)}",
+            "background": "#E4F5EC",
+            "border": "#BFE7CF",
+            "accent": "#118847",
+        },
+        {
+            "label": f"Виконання за {selected_year} рік",
+            "value": _format_execution_kpi(execution_kpi),
+            "background": "#F3F7FD",
+            "border": "#BFD3F2",
+            "accent": "#005BBB",
+        },
+    ]
     st.markdown(
-        '<div class="filter-title">Параметри відбору</div>',
+        '<div class="npa-kpi-grid">'
+        + "".join(
+            '<div class="admin-kpi-card" '
+            f'style="background:{item["background"]};border:1px solid {item["border"]};'
+            f'border-top:3px solid {item["accent"]};box-shadow:0 4px 14px rgba(15,23,42,.035);">'
+            f'<div class="admin-kpi-value" style="color:{item["accent"]};">{escape(item["value"])}</div>'
+            f'<div class="admin-kpi-label" style="color:#61708A;">{escape(item["label"])}</div>'
+            '</div>'
+            for item in kpi_items
+        )
+        + '</div>',
         unsafe_allow_html=True,
     )
+
     st.markdown(
-        '<div class="filter-subtitle npa-filter-subtitle">Документ і період</div>',
-        unsafe_allow_html=True,
-    )
-    search_query = st.text_input(
-        "Пошук за назвою / номером",
-        key="npa_doc_search",
-        placeholder="Введіть частину назви, номер або характерне слово",
-    )
-    filtered_options = _filter_document_options(doc_options, search_query, registry)
-    current_selection = raw(st.session_state.get("npa_doc_selected"))
-    if current_selection not in filtered_options:
-        if search_query and len(filtered_options) == 1:
-            st.session_state["npa_doc_selected"] = filtered_options[0]
-        elif search_query:
-            st.session_state["npa_doc_selected"] = ""
-        elif current_selection not in doc_options:
-            st.session_state["npa_doc_selected"] = ""
-
-    c_doc, c_year, c_ppdu = st.columns([4.5, 1.2, 1.4])
-    with c_doc:
-        selected_doc = st.selectbox(
-            "Оберіть документ",
-            [""] + filtered_options,
-            key="npa_doc_selected",
-            format_func=lambda value: "Оберіть документ" if not value else value,
-        )
-    with c_year:
-        selected_year = st.selectbox("Рік", YEAR_OPTIONS, key="npa_year_selected")
-    with c_ppdu:
-        st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-        st.button(
-            "🎯 ППДУ-2026",
-            use_container_width=True,
-            help=PPDU_2026_LABEL,
-            on_click=_choose_ppdu,
-        )
-    render_scope_toggle(PAGE_KEY, current_user)
-
-if not selected_doc:
-    st.info("Оберіть документ, щоб переглянути пов’язану з ним інформацію.")
-    render_footer()
-    st.stop()
-
-wanted_norm = normalize_for_match(selected_doc)
-matched = measures_scoped[
-    measures_scoped.apply(
-        lambda row: _document_in_cell(row.get("source_global", ""), selected_doc)
-        or _document_in_cell(row.get("source_national", ""), selected_doc),
-        axis=1,
-    )
-].copy()
-matched = matched.drop_duplicates(subset=["code"], keep="first").copy()
-
-# Document card: exact normalized C -> D/E matching only.
-details = _document_details(registry, selected_doc)
-if details:
-    adopted = details.get("adoption") or "—"
-    link = _first_http_url(details.get("link"))
-    link_html = (
-        f'<a href="{escape(link, quote=True)}" target="_blank" rel="noopener noreferrer" '
-        'class="npa-document-link">'
-        'Відкрити документ ↗</a>'
-        if link else ""
-    )
-    st.markdown(
-        '<div class="section-card">'
-        '<div class="section-title">Обраний документ</div>'
-        f'<div class="npa-document-name">{escape(selected_doc)}</div>'
-        f'<div class="npa-document-meta"><b>Прийнято:</b> {escape(adopted)}</div>'
-        f'{link_html}'
+        '<div style="display:flex;align-items:baseline;justify-content:space-between;gap:16px;margin-top:6px;">'
+        '<div style="font-size:18px;font-weight:750;color:#032A63;">Інформація за документом</div>'
+        f'<div style="font-size:12px;color:#61708A;">{len(matched)} записів</div>'
         '</div>',
         unsafe_allow_html=True,
     )
-else:
-    st.markdown(
-        '<div class="section-card">'
-        '<div class="section-title">Обраний документ</div>'
-        f'<div class="npa-document-name">{escape(selected_doc)}</div>'
-        '<div class="npa-document-meta">Реквізити документа не знайдено у «Переліку НПА».</div>'
-        '</div>',
-        unsafe_allow_html=True,
+
+    if matched.empty:
+        st.info("За обраним документом у доступному вам переліку заходів записів не знайдено.")
+        display_rows = pd.DataFrame(columns=TABLE_COLUMNS)
+        export_rows: list[dict] = []
+    else:
+        display_rows, export_rows = _build_display_rows(
+            matched,
+            snapshots,
+            selected_year,
+            reporting_year,
+        )
+        render_readonly_table(
+            display_rows,
+            height=350,
+            min_width=2785,
+            empty_message="За обраним документом немає заходів.",
+            visual_style="signal",
+            variant="wide",
+            show_index=False,
+            table_width="fit-columns",
+            column_widths={
+                "Код заходу": 90,
+                "Захід": 360,
+                "Індикатор": 430,
+                "Тип продукту": 170,
+                "Головний виконавець": 210,
+                "Стан подання": 160,
+                "Стан виконання": 160,
+                "2021 базовий рівень (факт)": 130,
+                "2024 звіт": 130,
+                "2025 факт": 130,
+                "План": 130,
+                "Факт": 130,
+                "Початок виконання": 130,
+                "Кінець виконання": 130,
+                "Виконання, %": 130,
+            },
+            scroll_columns={"Захід", "Індикатор"},
+            status_columns={"Стан подання", "Стан виконання"},
+            metric_columns={"Виконання, %": "blue"},
+            column_alignments={
+                "Тип продукту": "center",
+                "Головний виконавець": "center",
+                "2021 базовий рівень (факт)": "center",
+                "2024 звіт": "center",
+                "2025 факт": "center",
+                "План": "center",
+                "Факт": "center",
+                "Початок виконання": "center",
+                "Кінець виконання": "center",
+                "Виконання, %": "center",
+            },
+            enforce_column_widths=True,
+        )
+
+    xlsx = _build_filter_document_excel(display_rows, kpi_items)
+    st.download_button(
+        "⬇️ Завантажити Excel",
+        data=xlsx,
+        file_name="Фільтр_за_документом_DEMO_1_9.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        use_container_width=True,
+        on_click="ignore",
     )
 
-codes = matched["code"].astype(str).str.strip().tolist() if not matched.empty else []
-pairs = _period_pairs_for_year(selected_year, reporting_year, reporting_quarter)
-period_results = {}
-if codes and pairs:
-    period_sources = dashboard_sources_v3.build_period_source_overrides(
-        pairs,
-        measure_codes=codes,
-    )
-    period_results = dashboard_breakdowns_v3.build_period_results(
-        matched,
-        measure_requests,
-        pairs,
-        period_sources=period_sources,
-    )
 
-snapshots = _latest_snapshot_by_code(period_results)
-plan_summary = dashboard_breakdowns_v3.aggregate_plan(period_results) if period_results else {}
-execution_kpi = plan_summary.get("execution_by_measures_latest")
-completed_count = sum(bool(snapshots.get(code, {}).get("result_achieved")) for code in codes)
-main_executors = {
-    raw(value) for value in matched.get("resp_main", pd.Series(dtype=object)).tolist() if raw(value)
-}
-
-kpi_items = [
-    {
-        "label": "Заходів",
-        "value": str(len(matched)),
-        "background": "#EAF1FF",
-        "border": "#BFD3F2",
-        "accent": "#005BBB",
-    },
-    {
-        "label": "Головних виконавців",
-        "value": str(len(main_executors)),
-        "background": "#F5F8FD",
-        "border": "#DCE4F0",
-        "accent": "#032A63",
-    },
-    {
-        "label": "Виконано заходів",
-        "value": f"{completed_count} із {len(matched)}",
-        "background": "#E4F5EC",
-        "border": "#BFE7CF",
-        "accent": "#118847",
-    },
-    {
-        "label": f"Виконання за {selected_year} рік",
-        "value": _format_execution_kpi(execution_kpi),
-        "background": "#F3F7FD",
-        "border": "#BFD3F2",
-        "accent": "#005BBB",
-    },
-]
-st.markdown(
-    '<div class="npa-kpi-grid">'
-    + "".join(
-        '<div class="admin-kpi-card" '
-        f'style="background:{item["background"]};border:1px solid {item["border"]};'
-        f'border-top:3px solid {item["accent"]};box-shadow:0 4px 14px rgba(15,23,42,.035);">'
-        f'<div class="admin-kpi-value" style="color:{item["accent"]};">{escape(item["value"])}</div>'
-        f'<div class="admin-kpi-label" style="color:#61708A;">{escape(item["label"])}</div>'
-        '</div>'
-        for item in kpi_items
-    )
-    + '</div>',
-    unsafe_allow_html=True,
-)
-
-st.markdown(
-    '<div style="display:flex;align-items:baseline;justify-content:space-between;gap:16px;margin-top:6px;">'
-    '<div style="font-size:18px;font-weight:750;color:#032A63;">Інформація за документом</div>'
-    f'<div style="font-size:12px;color:#61708A;">{len(matched)} записів</div>'
-    '</div>',
-    unsafe_allow_html=True,
-)
-
-if matched.empty:
-    st.info("За обраним документом у доступному вам переліку заходів записів не знайдено.")
-    display_rows = pd.DataFrame(columns=TABLE_COLUMNS)
-    export_rows: list[dict] = []
-else:
-    display_rows, export_rows = _build_display_rows(
-        matched,
-        snapshots,
-        selected_year,
-        reporting_year,
-    )
-    render_readonly_table(
-        display_rows,
-        height=350,
-        min_width=2785,
-        empty_message="За обраним документом немає заходів.",
-        visual_style="signal",
-        variant="wide",
-        show_index=False,
-        table_width="fit-columns",
-        column_widths={
-            "Код заходу": 90,
-            "Захід": 360,
-            "Індикатор": 430,
-            "Тип продукту": 170,
-            "Головний виконавець": 210,
-            "Стан подання": 160,
-            "Стан виконання": 160,
-            "2021 базовий рівень (факт)": 130,
-            "2024 звіт": 130,
-            "2025 факт": 130,
-            "План": 130,
-            "Факт": 130,
-            "Початок виконання": 130,
-            "Кінець виконання": 130,
-            "Виконання, %": 130,
-        },
-        scroll_columns={"Захід", "Індикатор"},
-        status_columns={"Стан подання", "Стан виконання"},
-        metric_columns={"Виконання, %": "blue"},
-        column_alignments={
-            "Тип продукту": "center",
-            "Головний виконавець": "center",
-            "2021 базовий рівень (факт)": "center",
-            "2024 звіт": "center",
-            "2025 факт": "center",
-            "План": "center",
-            "Факт": "center",
-            "Початок виконання": "center",
-            "Кінець виконання": "center",
-            "Виконання, %": "center",
-        },
-        enforce_column_widths=True,
-    )
-
-xlsx = _build_filter_document_excel(display_rows, kpi_items)
-st.download_button(
-    "⬇️ Завантажити Excel",
-    data=xlsx,
-    file_name="Фільтр_за_документом_DEMO_1_9.xlsx",
-    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    use_container_width=True,
-)
-
+render_page_content()
 render_footer()

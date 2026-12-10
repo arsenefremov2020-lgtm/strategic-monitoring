@@ -841,26 +841,6 @@ FORMULA_FINANCING = [
 
 
 # ============================================================
-# LOAD DATA
-# ============================================================
-
-strat_df      = load_strat_matrix()
-monitoring_df = load_monitoring_requests()
-
-# Пункт 1 нового ТЗ: звужуємо тут лише monitoring_df (подання, без
-# ризику для ієрархії цілей/завдань). strat_df навмисно НЕ звужуємо
-# на цьому рівні — у ньому перемішані рядки стратегічних цілей,
-# завдань і заходів, і "Головний виконавець" для рядків
-# цілей/завдань в Excel успадкований через об'єднані комірки (не є
-# надійним індикатором власника). Звуження заходів застосовується
-# нижче, у кожному режимі сторінки окремо — через ті самі st_filter,
-# що вже й керують відбором ССП у цьому режимі.
-monitoring_df = filter_requests_for_user(
-    monitoring_df, current_user, ssp_columns=["department"], page_key="Оцінка МіО"
-)
-monitoring_df = exclude_locked_periods(monitoring_df)
-
-# ============================================================
 # ДЖЕРЕЛО ДАНИХ: ПІДТВЕРДЖЕНІ / ОПЕРАТИВНА ОЦІНКА (правка №6)
 # ============================================================
 # Усі режими цієї сторінки фільтрують подання за статусом «Погоджено».
@@ -883,11 +863,6 @@ MIO_MODES = [MODE_INFOGR_SC, MODE_INFOGR_SCZZ, MODE_MZAHODY, MODE_RV_MEAS,
 MIO_DEFAULT_FILTERS = {"data_mode": operational.MODE_CONFIRMED, "deputies": []}
 MIO_FILTER_KEY = "mio_filters_applied_v20"
 
-_mio_applied = st.session_state.setdefault(MIO_FILTER_KEY, MIO_DEFAULT_FILTERS.copy())
-mio_data_mode = _mio_applied["data_mode"]
-selected_deputies = _mio_applied["deputies"]
-
-
 def save_mio_filters():
     st.session_state[MIO_FILTER_KEY] = {
         "data_mode": st.session_state["mio_data_source_mode_pending"],
@@ -900,26 +875,6 @@ def reset_mio_filters():
     st.session_state["mio_data_source_mode_pending"] = MIO_DEFAULT_FILTERS["data_mode"]
     st.session_state["mio_deputies"] = []
 
-
-deputies_for_mio = deputy_options(
-    strat_df.loc[strat_df["object_type"].eq("measure"), "deputy_minister_raw"]
-)
-strat_df = plan_for_deputies(strat_df, selected_deputies)
-if selected_deputies and not monitoring_df.empty:
-    monitoring_df = monitoring_df[monitoring_df["strat_code"].map(raw_value).isin(strat_df["code"])]
-
-mio_auto_list = []
-if mio_data_mode == operational.MODE_OPERATIONAL and not monitoring_df.empty:
-    _mio_targets = operational.build_target_map(strat_df)
-    monitoring_df, mio_auto_list = operational.apply_operational_mode(monitoring_df, _mio_targets)
-
-# Manual closeouts use the same source in MіO and Analytics.
-monitoring_df = append_confirmed_closeout_facts(monitoring_df, include_incomplete=False)
-monitoring_df = exclude_locked_periods(filter_requests_for_user(
-    monitoring_df, current_user, ssp_columns=["department"], page_key="Оцінка МіО"
-))
-if selected_deputies and not monitoring_df.empty:
-    monitoring_df = monitoring_df[monitoring_df["strat_code"].map(raw_value).isin(strat_df["code"])]
 
 # ============================================================
 # HEADER
@@ -942,63 +897,6 @@ st.markdown("""
     </div>
 </div>
 """, unsafe_allow_html=True)
-
-
-# ============================================================
-# Фільтри сторінки
-# ============================================================
-
-st.session_state.setdefault("mio_data_source_mode_pending", mio_data_mode)
-st.session_state.setdefault("mio_deputies", [
-    name for name in selected_deputies if name in deputies_for_mio
-])
-source_col, deputy_col, apply_col, reset_col = st.columns([2.1, 2.2, 1, 1], vertical_alignment="bottom")
-with source_col:
-    st.selectbox(
-        "Джерело даних для розрахунків",
-        operational.MODE_OPTIONS,
-        key="mio_data_source_mode_pending",
-        help=operational.MODE_HELP,
-    )
-with deputy_col:
-    st.multiselect(
-        "Заступник Міністра",
-        deputies_for_mio,
-        placeholder="Усі заступники",
-        key="mio_deputies",
-        help="Оберіть заступника Міністра, щоб побачити заходи, за які він відповідає. "
-             "Цей фільтр не змінює значення показників цілей і завдань.",
-    )
-with apply_col:
-    st.button(
-        "Застосувати", type="primary", use_container_width=True,
-        key="mio_apply_filters_v19", on_click=save_mio_filters,
-    )
-with reset_col:
-    st.button(
-        "Скинути", use_container_width=True,
-        key="mio_reset_filters_v19", on_click=reset_mio_filters,
-    )
-
-if mio_auto_list:
-    with st.expander(f"Автоматично зараховані заходи · {len(mio_auto_list)}"):
-        st.caption(operational.auto_completed_caption(mio_auto_list))
-        render_readonly_table(pd.DataFrame(mio_auto_list).rename(columns={
-            "code": "Код заходу", "year": "Рік", "quarter": "Квартал",
-            "value": "Подане значення", "target": "Річний орієнтир",
-            "approval_status": "Поточний етап погодження",
-        }))
-
-if hasattr(st, "segmented_control"):
-    active_mode = st.segmented_control(
-        "Розділ", MIO_MODES, default=MODE_INFOGR_SC,
-        label_visibility="collapsed", key="mio_mode_v20",
-    ) or MODE_INFOGR_SC
-else:
-    active_mode = st.radio(
-        "Розділ", MIO_MODES, horizontal=True,
-        label_visibility="collapsed", key="mio_mode_v20",
-    )
 
 
 # ============================================================
@@ -1239,6 +1137,7 @@ def _render_mzahody_year(strat_df, monitoring_df, year):
         file_name=f"М_заходи_{year}.csv",
         mime="text/csv",
         key=f"mio_dl_{year}",
+        on_click="ignore",
     )
 
 
@@ -1466,6 +1365,7 @@ def _render_rv_meas_year(strat_df, monitoring_df, year):
         file_name=f"РВ_Заходи_{year}.csv",
         mime="text/csv",
         key=f"rv_dl_{year}",
+        on_click="ignore",
     )
 
 
@@ -1684,6 +1584,7 @@ def _render_rv_goals_year(strat_df, monitoring_df, year):
         file_name=f"РВ_СЦ_Завдання_{year}.csv",
         mime="text/csv",
         key=f"rvg_dl_{year}",
+        on_click="ignore",
     )
 
 
@@ -1922,6 +1823,7 @@ def render_mode_mio_gt(strat_df, monitoring_df, years):
         file_name="МіО_цілі_завдання.csv",
         mime="text/csv",
         key="mio_gt_dl",
+        on_click="ignore",
     )
 
     st.markdown('</div>', unsafe_allow_html=True)
@@ -2170,6 +2072,7 @@ def render_mode_integral(strat_df, monitoring_df, years):
         file_name="Інтегральна_оцінка.csv",
         mime="text/csv",
         key="int_dl",
+        on_click="ignore",
     )
 
     st.markdown('</div>', unsafe_allow_html=True)
@@ -2400,6 +2303,7 @@ def _render_financing_year(strat_df, monitoring_df, fin_index, year):
         file_name=f"МіО_Фінансування_{year}.csv",
         mime="text/csv",
         key=f"fin_dl_{year}",
+        on_click="ignore",
     )
 
 
@@ -2906,7 +2810,7 @@ def render_mode_infogr_sczz(strat_df, monitoring_df):
     return sel_year
 
 
-def _mio_year_facts(year: int) -> dict:
+def _mio_year_facts(strat_df, monitoring_df, year: int) -> dict:
     """Ключові факти одного року з «РВ (Заходи)» для записки/KPI."""
     facts = {"year": year, "total": 0, "done": 0, "partial": 0,
              "notdone": 0, "excluded": 0, "score": None}
@@ -3003,7 +2907,9 @@ def _mio_export_figures(facts, _goals_df):
     return figures
 
 
-def render_mio_export_block(visible_year: int) -> None:
+@st.fragment
+def render_mio_export_block(visible_year, strat_df, monitoring_df, mio_data_mode, selected_deputies):
+    # Export controls rerun only this fragment, using the current filter results.
     with st.expander("📤 Експорт оцінки МіО (Excel · Docx · PDF)"):
         mio_years = sorted(st.multiselect(
             "Роки для експорту", PLAN_YEARS, default=[visible_year],
@@ -3022,7 +2928,7 @@ def render_mio_export_block(visible_year: int) -> None:
                      use_container_width=True, key="mio_export_build_v19", disabled=not mio_years):
             with st.spinner("Формую файли експорту оцінки МіО..."):
                 _mio_export_files = {}
-                facts = [_mio_year_facts(y) for y in mio_years]
+                facts = [_mio_year_facts(strat_df, monitoring_df, y) for y in mio_years]
                 _goals_df = pd.DataFrame()
 
                 # ---------- Excel ----------
@@ -3213,6 +3119,7 @@ def render_mio_export_block(visible_year: int) -> None:
                         mime="application/vnd.openxmlformats-officedocument."
                              "spreadsheetml.sheet",
                         use_container_width=True, key="mio_dl_xlsx_v19",
+                        on_click="ignore",
                     )
             if _files.get("docx"):
                 with dcol2:
@@ -3222,6 +3129,7 @@ def render_mio_export_block(visible_year: int) -> None:
                         mime="application/vnd.openxmlformats-officedocument."
                              "wordprocessingml.document",
                         use_container_width=True, key="mio_dl_docx_v19",
+                        on_click="ignore",
                     )
             if _files.get("pdf"):
                 with dcol3:
@@ -3230,33 +3138,121 @@ def render_mio_export_block(visible_year: int) -> None:
                         file_name=f"Оцінка_МіО_{_stamp}.pdf",
                         mime="application/pdf",
                         use_container_width=True, key="mio_dl_pdf_v19",
+                        on_click="ignore",
                     )
 
 
-# Диспетчер режимів: кожен режим сторінки відповідає аркушу
-# методичної моделі Excel і рендериться тут.
-if strat_df.empty:
-    st.info("За обраними заступниками заходів не знайдено.")
-    render_footer()
-    st.stop()
+@st.fragment
+def render_mio_content():
+    # Filtering and switching sections leave the page shell and sidebar intact.
+    _mio_applied = st.session_state.setdefault(MIO_FILTER_KEY, MIO_DEFAULT_FILTERS.copy())
+    mio_data_mode = _mio_applied["data_mode"]
+    selected_deputies = _mio_applied["deputies"]
 
-if active_mode == MODE_INFOGR_SC:
-    visible_year = render_mode_infogr_sc(strat_df, monitoring_df)
-elif active_mode == MODE_INFOGR_SCZZ:
-    visible_year = render_mode_infogr_sczz(strat_df, monitoring_df)
-else:
-    year_col, _ = st.columns([1, 5])
-    with year_col:
-        visible_year = st.selectbox("Рік", PLAN_YEARS, key="mio_calculation_year")
-    render_modes = {
-        MODE_MZAHODY: render_mode_mzahody,
-        MODE_RV_MEAS: render_mode_rv_meas,
-        MODE_RV_GOALS: render_mode_rv_goals,
-        MODE_MIO_GT: render_mode_mio_gt,
-        MODE_INTEGRAL: render_mode_integral,
-        MODE_FINANCING: render_mode_financing,
-    }
-    render_modes[active_mode](strat_df, monitoring_df, [visible_year])
+    strat_df = load_strat_matrix()
+    monitoring_df = exclude_locked_periods(filter_requests_for_user(
+        load_monitoring_requests(), current_user, ssp_columns=["department"], page_key="Оцінка МіО"
+    ))
 
-render_mio_export_block(visible_year)
+    deputies_for_mio = deputy_options(
+        strat_df.loc[strat_df["object_type"].eq("measure"), "deputy_minister_raw"]
+    )
+    strat_df = plan_for_deputies(strat_df, selected_deputies)
+    if selected_deputies and not monitoring_df.empty:
+        monitoring_df = monitoring_df[monitoring_df["strat_code"].map(raw_value).isin(strat_df["code"])]
+
+    mio_auto_list = []
+    if mio_data_mode == operational.MODE_OPERATIONAL and not monitoring_df.empty:
+        _mio_targets = operational.build_target_map(strat_df)
+        monitoring_df, mio_auto_list = operational.apply_operational_mode(monitoring_df, _mio_targets)
+
+    # Manual closeouts use the same source in MіO and Analytics.
+    monitoring_df = append_confirmed_closeout_facts(monitoring_df, include_incomplete=False)
+    monitoring_df = exclude_locked_periods(filter_requests_for_user(
+        monitoring_df, current_user, ssp_columns=["department"], page_key="Оцінка МіО"
+    ))
+    if selected_deputies and not monitoring_df.empty:
+        monitoring_df = monitoring_df[monitoring_df["strat_code"].map(raw_value).isin(strat_df["code"])]
+
+    st.session_state.setdefault("mio_data_source_mode_pending", mio_data_mode)
+    st.session_state.setdefault("mio_deputies", [
+        name for name in selected_deputies if name in deputies_for_mio
+    ])
+    with st.form("mio_filters", border=False):
+        source_col, deputy_col, apply_col, reset_col = st.columns([2.1, 2.2, 1, 1], vertical_alignment="bottom")
+        with source_col:
+            st.selectbox(
+                "Джерело даних для розрахунків",
+                operational.MODE_OPTIONS,
+                key="mio_data_source_mode_pending",
+                help=operational.MODE_HELP,
+            )
+        with deputy_col:
+            st.multiselect(
+                "Заступник Міністра",
+                deputies_for_mio,
+                placeholder="Усі заступники",
+                key="mio_deputies",
+                help="Оберіть заступника Міністра, щоб побачити заходи, за які він відповідає. "
+                     "Цей фільтр не змінює значення показників цілей і завдань.",
+            )
+        with apply_col:
+            st.form_submit_button(
+                "Застосувати", type="primary", width="stretch",
+                key="mio_apply_filters_v19", on_click=save_mio_filters,
+            )
+        with reset_col:
+            st.form_submit_button(
+                "Скинути", width="stretch",
+                key="mio_reset_filters_v19", on_click=reset_mio_filters,
+            )
+
+    if mio_auto_list:
+        with st.expander(f"Автоматично зараховані заходи · {len(mio_auto_list)}"):
+            st.caption(operational.auto_completed_caption(mio_auto_list))
+            render_readonly_table(pd.DataFrame(mio_auto_list).rename(columns={
+                "code": "Код заходу", "year": "Рік", "quarter": "Квартал",
+                "value": "Подане значення", "target": "Річний орієнтир",
+                "approval_status": "Поточний етап погодження",
+            }))
+
+    if hasattr(st, "segmented_control"):
+        active_mode = st.segmented_control(
+            "Розділ", MIO_MODES, default=MODE_INFOGR_SC,
+            label_visibility="collapsed", key="mio_mode_v20",
+        ) or MODE_INFOGR_SC
+    else:
+        active_mode = st.radio(
+            "Розділ", MIO_MODES, horizontal=True,
+            label_visibility="collapsed", key="mio_mode_v20",
+        )
+
+    if strat_df.empty:
+        st.info("За обраними заступниками заходів не знайдено.")
+        return
+
+    if active_mode == MODE_INFOGR_SC:
+        visible_year = render_mode_infogr_sc(strat_df, monitoring_df)
+    elif active_mode == MODE_INFOGR_SCZZ:
+        visible_year = render_mode_infogr_sczz(strat_df, monitoring_df)
+    else:
+        year_col, _ = st.columns([1, 5])
+        with year_col:
+            visible_year = st.selectbox("Рік", PLAN_YEARS, key="mio_calculation_year")
+        render_modes = {
+            MODE_MZAHODY: render_mode_mzahody,
+            MODE_RV_MEAS: render_mode_rv_meas,
+            MODE_RV_GOALS: render_mode_rv_goals,
+            MODE_MIO_GT: render_mode_mio_gt,
+            MODE_INTEGRAL: render_mode_integral,
+            MODE_FINANCING: render_mode_financing,
+        }
+        render_modes[active_mode](strat_df, monitoring_df, [visible_year])
+
+    render_mio_export_block(
+        visible_year, strat_df, monitoring_df, mio_data_mode, selected_deputies,
+    )
+
+
+render_mio_content()
 render_footer()

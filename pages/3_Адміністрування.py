@@ -3087,487 +3087,494 @@ st.markdown(
 # LOAD DATA
 # ──────────────────────────────────────────────
 
-df = load_requests()
-strat_df = load_strat_matrix()
 
-# Відсутність заявок не вимикає сторінку: адміністратор може перейти
-# до ручного закриття, а супер-адмін — до коригування закритих заявок.
+@st.fragment
+def render_page_content():
+    # The existing closeout helpers share the lookup for this page run.
+    global _strat_row_lookup, _initial_submitter_lookup
+    _strat_row_lookup = {}
+    _initial_submitter_lookup = {}
 
-required_cols = [
-    "id", "department", "year", "quarter", "approval_status", "status",
-    "strat_code", "responsible_person", "phone", "email",
-    "numeric_value", "value_text", "progress_text", "risks", "npa_link",
-    "file_names", "file_urls", "admin_comment", "approval_chain", "chain_stage",
-    "scheme_label", "object_kind", "object_name", "indicator_name",
-    "final_locked", "start_date", "end_date", "submitted_at", "updated_at"
-]
-for col in required_cols:
-    if col not in df.columns:
-        df[col] = ""
+    df = load_requests()
+    strat_df = load_strat_matrix()
 
-df = filter_requests_for_user(
-    df,
-    current_user,
-    ssp_columns=["department"]
-)
+    # Відсутність заявок не вимикає сторінку: адміністратор може перейти
+    # до ручного закриття, а супер-адмін — до коригування закритих заявок.
 
-# filter_requests_for_user навмисно лишається спільною й незмінною.
-# Повний доступний набір зберігаємо для correction-режиму та службового
-# блоку закріплених адміністраторів; основний режим супер-адміна звужуємо локально.
-_all_access_df = df.copy()
-for _internal_column, _internal_default in (
-    ("_record_source", "monitoring"),
-    ("_source_id", ""),
-    ("_display_id", ""),
-):
-    if _internal_column not in _all_access_df.columns:
-        _all_access_df[_internal_column] = _internal_default
-_all_access_df["_record_source"] = "monitoring"
-_all_access_df["_source_id"] = _all_access_df.get("id", "")
-_all_access_df["_display_id"] = _all_access_df.get("id", "")
+    required_cols = [
+        "id", "department", "year", "quarter", "approval_status", "status",
+        "strat_code", "responsible_person", "phone", "email",
+        "numeric_value", "value_text", "progress_text", "risks", "npa_link",
+        "file_names", "file_urls", "admin_comment", "approval_chain", "chain_stage",
+        "scheme_label", "object_kind", "object_name", "indicator_name",
+        "final_locked", "start_date", "end_date", "submitted_at", "updated_at"
+    ]
+    for col in required_cols:
+        if col not in df.columns:
+            df[col] = ""
 
-if _is_superadmin_current:
-    if _is_global_superadmin_view:
-        # Глобальний супер-адмін бачить весь доступний масив monitoring_requests.
-        # Він не додається до approval_chain і не отримує pending closeout як власну чергу.
-        df = _all_access_df.copy()
-    else:
-        if _all_access_df.empty:
-            _normal_superadmin_df = _all_access_df.copy()
-        else:
-            _normal_superadmin_df = _all_access_df[
-                _all_access_df.apply(_request_mentions_current_superadmin, axis=1)
-            ].copy()
-        _pending_closeout_df = _pending_closeouts_for_current_superadmin(
-            load_closeout_requests()
-        )
-        _superadmin_frames = [
-            frame for frame in (_normal_superadmin_df, _pending_closeout_df)
-            if frame is not None and not frame.empty
-        ]
-        df = (
-            pd.concat(_superadmin_frames, ignore_index=True, sort=False)
-            if _superadmin_frames else _all_access_df.iloc[0:0].copy()
-        )
-else:
-    df = _all_access_df.copy()
-
-_strat_row_lookup = _build_strat_row_lookup(strat_df)
-_lookup_source_df = _all_access_df if _is_superadmin_current else df
-_request_id_series = pd.to_numeric(
-    _lookup_source_df.get("id", pd.Series(dtype=object)),
-    errors="coerce",
-).dropna()
-_request_ids = tuple(sorted({
-    request_id for request_id in _request_id_series.astype(int).tolist()
-    if request_id > 0
-}))
-_initial_submitter_lookup = load_initial_submitters(_request_ids)
-
-
-def _render_locked_correction_mode(source_df: pd.DataFrame):
-    """Окремий третій режим, доступний лише супер-адміну."""
-    st.markdown(
-        '<div class="card"><div class="card-title">🛠 Коригування остаточно закритої заявки</div>'
-        '<div class="card-subtitle">Коригуються лише звітні дані. Статус погодження, '
-        'маршрут і ознака final_locked не змінюються; кожна зміна фіксується у версіях і журналі.</div></div>',
-        unsafe_allow_html=True,
+    df = filter_requests_for_user(
+        df,
+        current_user,
+        ssp_columns=["department"]
     )
 
-    def _is_true_flag(value) -> bool:
-        if isinstance(value, bool):
-            return value
-        return clean(value).lower() in {"true", "1", "yes", "так"}
+    # filter_requests_for_user навмисно лишається спільною й незмінною.
+    # Повний доступний набір зберігаємо для correction-режиму та службового
+    # блоку закріплених адміністраторів; основний режим супер-адміна звужуємо локально.
+    _all_access_df = df.copy()
+    for _internal_column, _internal_default in (
+        ("_record_source", "monitoring"),
+        ("_source_id", ""),
+        ("_display_id", ""),
+    ):
+        if _internal_column not in _all_access_df.columns:
+            _all_access_df[_internal_column] = _internal_default
+    _all_access_df["_record_source"] = "monitoring"
+    _all_access_df["_source_id"] = _all_access_df.get("id", "")
+    _all_access_df["_display_id"] = _all_access_df.get("id", "")
 
-    if "final_locked" in source_df.columns:
-        locked_df = source_df[
-            source_df["final_locked"].map(_is_true_flag)
-            & source_df["approval_status"].astype(str).str.strip().eq("Погоджено")
-        ].copy()
-    else:
-        locked_df = source_df.iloc[0:0].copy()
-
-    with st.container(border=True):
-        st.markdown('<div class="filter-title">Вибір закритої заявки</div>', unsafe_allow_html=True)
-        search_col, select_col = st.columns([1, 1.6])
-        with search_col:
-            st.markdown('<div class="filter-field-label">Пошук серед остаточно закритих заявок</div>', unsafe_allow_html=True)
-            locked_search = st.text_input(
-                "Пошук серед остаточно закритих заявок",
-                key="sa_locked_requests_search",
-                placeholder="ID, код заходу, ССП або відповідальна особа",
-                label_visibility="collapsed",
+    if _is_superadmin_current:
+        if _is_global_superadmin_view:
+            # Глобальний супер-адмін бачить весь доступний масив monitoring_requests.
+            # Він не додається до approval_chain і не отримує pending closeout як власну чергу.
+            df = _all_access_df.copy()
+        else:
+            if _all_access_df.empty:
+                _normal_superadmin_df = _all_access_df.copy()
+            else:
+                _normal_superadmin_df = _all_access_df[
+                    _all_access_df.apply(_request_mentions_current_superadmin, axis=1)
+                ].copy()
+            _pending_closeout_df = _pending_closeouts_for_current_superadmin(
+                load_closeout_requests()
             )
-
-        if locked_search.strip() and not locked_df.empty:
-            locked_sq = locked_search.strip().lower()
-            locked_df = locked_df[
-                locked_df["id"].astype(str).str.lower().str.contains(locked_sq, na=False)
-                | locked_df["strat_code"].astype(str).str.lower().str.contains(locked_sq, na=False)
-                | locked_df["department"].astype(str).str.lower().str.contains(locked_sq, na=False)
-                | locked_df["responsible_person"].astype(str).str.lower().str.contains(locked_sq, na=False)
+            _superadmin_frames = [
+                frame for frame in (_normal_superadmin_df, _pending_closeout_df)
+                if frame is not None and not frame.empty
             ]
-        if "submitted_at" in locked_df.columns and not locked_df.empty:
-            locked_df = locked_df.sort_values("submitted_at", ascending=False)
-
-        locked_labels = {
-            int(row["id"]): (
-                f"ID {int(row['id'])} | {clean(row.get('strat_code'))} | "
-                f"{_period_label(row.get('year'), row.get('quarter'))} | "
-                f"ССП {clean(row.get('department'))} | {clean(row.get('responsible_person'))}"
+            df = (
+                pd.concat(_superadmin_frames, ignore_index=True, sort=False)
+                if _superadmin_frames else _all_access_df.iloc[0:0].copy()
             )
-            for _, row in locked_df.iterrows()
-        }
-        with select_col:
-            st.markdown('<div class="filter-field-label">Оберіть остаточно закриту заявку</div>', unsafe_allow_html=True)
-            if locked_labels:
-                locked_request_id = st.selectbox(
-                    "Оберіть остаточно закриту заявку",
-                    options=list(locked_labels),
-                    format_func=lambda request_id: locked_labels[request_id],
-                    key="sa_locked_request_id",
+    else:
+        df = _all_access_df.copy()
+
+    _strat_row_lookup = _build_strat_row_lookup(strat_df)
+    _lookup_source_df = _all_access_df if _is_superadmin_current else df
+    _request_id_series = pd.to_numeric(
+        _lookup_source_df.get("id", pd.Series(dtype=object)),
+        errors="coerce",
+    ).dropna()
+    _request_ids = tuple(sorted({
+        request_id for request_id in _request_id_series.astype(int).tolist()
+        if request_id > 0
+    }))
+    _initial_submitter_lookup = load_initial_submitters(_request_ids)
+
+
+    def _render_locked_correction_mode(source_df: pd.DataFrame):
+        """Окремий третій режим, доступний лише супер-адміну."""
+        st.markdown(
+            '<div class="card"><div class="card-title">🛠 Коригування остаточно закритої заявки</div>'
+            '<div class="card-subtitle">Коригуються лише звітні дані. Статус погодження, '
+            'маршрут і ознака final_locked не змінюються; кожна зміна фіксується у версіях і журналі.</div></div>',
+            unsafe_allow_html=True,
+        )
+
+        def _is_true_flag(value) -> bool:
+            if isinstance(value, bool):
+                return value
+            return clean(value).lower() in {"true", "1", "yes", "так"}
+
+        if "final_locked" in source_df.columns:
+            locked_df = source_df[
+                source_df["final_locked"].map(_is_true_flag)
+                & source_df["approval_status"].astype(str).str.strip().eq("Погоджено")
+            ].copy()
+        else:
+            locked_df = source_df.iloc[0:0].copy()
+
+        with st.container(border=True):
+            st.markdown('<div class="filter-title">Вибір закритої заявки</div>', unsafe_allow_html=True)
+            search_col, select_col = st.columns([1, 1.6])
+            with search_col:
+                st.markdown('<div class="filter-field-label">Пошук серед остаточно закритих заявок</div>', unsafe_allow_html=True)
+                locked_search = st.text_input(
+                    "Пошук серед остаточно закритих заявок",
+                    key="sa_locked_requests_search",
+                    placeholder="ID, код заходу, ССП або відповідальна особа",
                     label_visibility="collapsed",
                 )
-            else:
-                locked_request_id = None
-                st.info("Остаточно погоджених і заблокованих заявок за цим пошуком немає.")
 
-    if locked_request_id is None:
-        return
+            if locked_search.strip() and not locked_df.empty:
+                locked_sq = locked_search.strip().lower()
+                locked_df = locked_df[
+                    locked_df["id"].astype(str).str.lower().str.contains(locked_sq, na=False)
+                    | locked_df["strat_code"].astype(str).str.lower().str.contains(locked_sq, na=False)
+                    | locked_df["department"].astype(str).str.lower().str.contains(locked_sq, na=False)
+                    | locked_df["responsible_person"].astype(str).str.lower().str.contains(locked_sq, na=False)
+                ]
+            if "submitted_at" in locked_df.columns and not locked_df.empty:
+                locked_df = locked_df.sort_values("submitted_at", ascending=False)
 
-    locked_row = locked_df[locked_df["id"].astype(int).eq(int(locked_request_id))].iloc[0]
-    detail = _render_request_detail_cards(
-        locked_row,
-        show_approval_route=False,
-        correction_mode=True,
-    )
-    locked_code = detail["selected_code"]
-    locked_strat = detail["strat_record"]
-    locked_year = _year_number(locked_row.get("year"))
-    locked_target = clean(locked_strat.get(f"target_{locked_year}", "")) if locked_year else ""
-    locked_future_targets = (
-        [locked_strat.get(f"target_{year}", "") for year in range(locked_year + 1, 2035)]
-        if locked_year else []
-    )
-
-    locked_status_options = [
-        "Виконано", "Частково виконано", "Не виконано", "Не настав час", "Втратило актуальність",
-    ]
-    locked_current_status = clean(locked_row.get("status"))
-    locked_status_index = (
-        locked_status_options.index(locked_current_status)
-        if locked_current_status in locked_status_options else 0
-    )
-
-    with st.expander("✏️ Відкрити форму коригування", expanded=False):
-        with st.form(f"sa_locked_correction_form_{int(locked_request_id)}"):
-            sa_locked_status = st.selectbox(
-                "Статус виконання", locked_status_options, index=locked_status_index,
-            )
-            sa_locked_value = st.text_input(
-                "Фактичне значення",
-                value=_fact_for_request(locked_row).replace("—", ""),
-            )
-            sa_locked_progress = st.text_area(
-                "Опис прогресу", value=clean(locked_row.get("progress_text")), height=120,
-            )
-            sa_locked_risks = st.text_area(
-                "Ризики / проблеми / відхилення", value=clean(locked_row.get("risks")), height=100,
-            )
-            sa_locked_npa = st.text_input(
-                "Посилання на НПА", value=clean(locked_row.get("npa_link")),
-            )
-            sa_locked_reason = st.text_area(
-                "Обґрунтування коригування",
-                height=110,
-                placeholder=(
-                    "Наприклад: надійшов уточнений звіт від ССП; попередні дані "
-                    "містили технічну помилку."
-                ),
-            )
-            sa_locked_submit = st.form_submit_button(
-                "Підтвердити коригування закритої заявки",
-                type="primary",
-                use_container_width=True,
-            )
-
-        if sa_locked_submit:
-            errors = []
-            if not clean(sa_locked_reason).strip():
-                errors.append("Обґрунтування коригування є обов'язковим.")
-            locked_unit = clean(locked_strat.get("unit"))
-            if clean(sa_locked_value):
-                errors.extend(validation_errors_for_record(
-                    object_kind=locked_row.get("object_kind") or "measure",
-                    status=sa_locked_status,
-                    value=sa_locked_value,
-                    target=locked_target,
-                    unit=locked_unit,
-                    code=locked_code,
-                    future_targets=locked_future_targets,
-                ))
-
-            if errors:
-                for error in errors:
-                    st.error(error)
-            else:
-                try:
-                    locked_updates = prepare_monitoring_payload({
-                        "status": sa_locked_status,
-                        "numeric_value": sa_locked_value,
-                        "progress_text": sa_locked_progress,
-                        "risks": sa_locked_risks,
-                        "npa_link": sa_locked_npa,
-                    })
-                    correct_locked_request(
-                        request_id=int(locked_request_id),
-                        updates=locked_updates,
-                        reason=clean(sa_locked_reason).strip(),
-                        user=current_user,
-                    )
-                    try:
-                        locked_chain = schemes.parse_chain(locked_row.get("approval_chain"))
-                        if locked_chain:
-                            locked_last_stage = locked_chain[-1]
-                            notify_events.notify_superadmin_correction(
-                                locked_last_stage.get("email", ""),
-                                locked_last_stage.get("name", ""),
-                                clean(locked_row.get("strat_code")),
-                                clean(locked_row.get("year")),
-                                clean(locked_row.get("quarter")),
-                                reason=clean(sa_locked_reason).strip(),
-                                editor_name=(
-                                    clean(current_user.get("full_name"))
-                                    or clean(current_user.get("name"))
-                                    or "Супер-адміністратор"
-                                ),
-                                kind=clean(locked_row.get("object_kind")) or "measure",
-                            )
-                    except Exception as notify_exc:
-                        show_warning(
-                            "Коригування збережено, але останній ланці не відправлено миттєвий лист.",
-                            notify_exc,
-                            "Email після коригування закритої заявки",
-                        )
-                    st.session_state["sa_locked_correction_notice"] = (
-                        f"Заявку ID {int(locked_request_id)} скориговано. Вона залишається остаточно закритою."
-                    )
-                    monitoring_data.invalidate_monitoring_cache()
-                    pass  # no explicit rerun: the triggering user action completes in this run
-                except TransitionRejected as exc:
-                    st.error(exc.message)
-                except Exception as exc:
-                    show_incident(exc, context="Атомарне коригування закритої заявки")
-
-    correction_notice = st.session_state.get("sa_locked_correction_notice")
-    if correction_notice:
-        st.success(correction_notice)
-        if st.button(
-            "Зрозуміло, приховати це повідомлення",
-            key=f"dismiss_sa_locked_correction_notice_{int(locked_request_id)}",
-        ):
-            st.session_state.pop("sa_locked_correction_notice", None)
-            pass  # no explicit rerun: the triggering user action completes in this run
-
-
-# ТЗ-правка (09.07.2026, п.3): панель «Сповіщення погодження» прибрано з адмінки.
-
-# ──────────────────────────────────────────────
-# РЕЖИМ РОБОТИ АДМІНІСТРУВАННЯ
-# ──────────────────────────────────────────────
-
-if _is_global_superadmin_view:
-    # Глобальний супер-адмін працює лише в режимі огляду; службові режими зміни даних приховані.
-    _admin_work_modes = [
-        "Основний режим координатора",
-    ]
-elif _is_superadmin_current:
-    _admin_work_modes = [
-        "Основний режим координатора",
-        "Коригування закритих заявок",
-    ]
-else:
-    _admin_work_modes = [
-        "Основний режим координатора",
-        "Ручне закриття заходів",
-    ]
-if st.session_state.get("admin_work_mode") not in _admin_work_modes:
-    st.session_state["admin_work_mode"] = _admin_work_modes[0]
-
-st.markdown(
-    '<div class="admin-control-label">Режим адміністрування</div>',
-    unsafe_allow_html=True,
-)
-admin_work_mode = st.radio(
-    "Режим адміністрування",
-    _admin_work_modes,
-    horizontal=True,
-    key="admin_work_mode",
-    label_visibility="collapsed",
-)
-
-if (
-    admin_work_mode == "Основний режим координатора"
-    and st.session_state.get("superadmin_closeout_decision_notice")
-):
-    st.success(st.session_state["superadmin_closeout_decision_notice"])
-    if st.button(
-        "Зрозуміло, приховати це повідомлення",
-        key="dismiss_superadmin_closeout_decision_notice",
-    ):
-        st.session_state.pop("superadmin_closeout_decision_notice", None)
-        pass  # no explicit rerun: the triggering user action completes in this run
-
-if (
-    admin_work_mode == "Основний режим координатора"
-    and st.session_state.get("superadmin_request_decision_notice")
-):
-    st.success(st.session_state["superadmin_request_decision_notice"])
-    if st.button(
-        "Зрозуміло, приховати це повідомлення",
-        key="dismiss_superadmin_request_decision_notice",
-    ):
-        st.session_state.pop("superadmin_request_decision_notice", None)
-        pass  # no explicit rerun: the triggering user action completes in this run
-
-if (
-    _is_superadmin_current
-    and not _is_global_superadmin_view
-    and admin_work_mode == "Основний режим координатора"
-):
-    with st.expander(
-        "Заявки закріплених адміністраторів (ті, що на розгляді)",
-        expanded=False,
-    ):
-        _assigned_rows = _assigned_admin_requests(_all_access_df)
-        if not _assigned_rows:
-            st.info("Заявок на поточній ланці закріплених адміністраторів немає.")
-        else:
-            _assigned_frame = pd.DataFrame(
-                [row.to_dict() for row, _ in _assigned_rows]
-            )
-            _coordinator_by_id = {
-                clean(row.get("id")): coordinator for row, coordinator in _assigned_rows
-            }
-            _assigned_frame = _sort_by_ssp(_assigned_frame)
-            _assigned_table_rows = []
-            for _, row in _assigned_frame.iterrows():
-                row_values = _request_table_values(
-                    row,
-                    coordinator=_coordinator_by_id.get(clean(row.get("id")), "—"),
+            locked_labels = {
+                int(row["id"]): (
+                    f"ID {int(row['id'])} | {clean(row.get('strat_code'))} | "
+                    f"{_period_label(row.get('year'), row.get('quarter'))} | "
+                    f"ССП {clean(row.get('department'))} | {clean(row.get('responsible_person'))}"
                 )
-                review_days = _review_days(row.get("submitted_at"))
-                row_values.insert(1, review_days if review_days is not None else "—")
-                _assigned_table_rows.append(row_values)
-            _assigned_headers = _REQUEST_TABLE_HEADERS.copy()
-            _assigned_headers.insert(12, "Координатор")
-            _assigned_headers.insert(1, "На розгляді (днів)")
-            _render_html_table(
-                _assigned_headers,
-                _assigned_table_rows,
-                column_widths={
-                    "Назва заходу": 300,
-                    "Опис прогресу": 300,
-                    "Ризики / проблеми / відхилення": 300,
-                    "Посилання на НПА": 260,
-                    "Координатор": 260,
-                    "Особа, яка подала заявку": 260,
-                    "Номер телефону": 190,
-                    "Дата подання": 190,
-                },
-                enforce_column_widths=True,
-                header_alignment="center",
-            )
+                for _, row in locked_df.iterrows()
+            }
+            with select_col:
+                st.markdown('<div class="filter-field-label">Оберіть остаточно закриту заявку</div>', unsafe_allow_html=True)
+                if locked_labels:
+                    locked_request_id = st.selectbox(
+                        "Оберіть остаточно закриту заявку",
+                        options=list(locked_labels),
+                        format_func=lambda request_id: locked_labels[request_id],
+                        key="sa_locked_request_id",
+                        label_visibility="collapsed",
+                    )
+                else:
+                    locked_request_id = None
+                    st.info("Остаточно погоджених і заблокованих заявок за цим пошуком немає.")
 
-if admin_work_mode == "Коригування закритих заявок":
-    _render_locked_correction_mode(_all_access_df)
-    render_footer()
-    st.stop()
+        if locked_request_id is None:
+            return
 
-if admin_work_mode == "Ручне закриття заходів":
+        locked_row = locked_df[locked_df["id"].astype(int).eq(int(locked_request_id))].iloc[0]
+        detail = _render_request_detail_cards(
+            locked_row,
+            show_approval_route=False,
+            correction_mode=True,
+        )
+        locked_code = detail["selected_code"]
+        locked_strat = detail["strat_record"]
+        locked_year = _year_number(locked_row.get("year"))
+        locked_target = clean(locked_strat.get(f"target_{locked_year}", "")) if locked_year else ""
+        locked_future_targets = (
+            [locked_strat.get(f"target_{year}", "") for year in range(locked_year + 1, 2035)]
+            if locked_year else []
+        )
+
+        locked_status_options = [
+            "Виконано", "Частково виконано", "Не виконано", "Не настав час", "Втратило актуальність",
+        ]
+        locked_current_status = clean(locked_row.get("status"))
+        locked_status_index = (
+            locked_status_options.index(locked_current_status)
+            if locked_current_status in locked_status_options else 0
+        )
+
+        with st.expander("✏️ Відкрити форму коригування", expanded=False):
+            with st.form(f"sa_locked_correction_form_{int(locked_request_id)}"):
+                sa_locked_status = st.selectbox(
+                    "Статус виконання", locked_status_options, index=locked_status_index,
+                )
+                sa_locked_value = st.text_input(
+                    "Фактичне значення",
+                    value=_fact_for_request(locked_row).replace("—", ""),
+                )
+                sa_locked_progress = st.text_area(
+                    "Опис прогресу", value=clean(locked_row.get("progress_text")), height=120,
+                )
+                sa_locked_risks = st.text_area(
+                    "Ризики / проблеми / відхилення", value=clean(locked_row.get("risks")), height=100,
+                )
+                sa_locked_npa = st.text_input(
+                    "Посилання на НПА", value=clean(locked_row.get("npa_link")),
+                )
+                sa_locked_reason = st.text_area(
+                    "Обґрунтування коригування",
+                    height=110,
+                    placeholder=(
+                        "Наприклад: надійшов уточнений звіт від ССП; попередні дані "
+                        "містили технічну помилку."
+                    ),
+                )
+                sa_locked_submit = st.form_submit_button(
+                    "Підтвердити коригування закритої заявки",
+                    type="primary",
+                    use_container_width=True,
+                )
+
+            if sa_locked_submit:
+                errors = []
+                if not clean(sa_locked_reason).strip():
+                    errors.append("Обґрунтування коригування є обов'язковим.")
+                locked_unit = clean(locked_strat.get("unit"))
+                if clean(sa_locked_value):
+                    errors.extend(validation_errors_for_record(
+                        object_kind=locked_row.get("object_kind") or "measure",
+                        status=sa_locked_status,
+                        value=sa_locked_value,
+                        target=locked_target,
+                        unit=locked_unit,
+                        code=locked_code,
+                        future_targets=locked_future_targets,
+                    ))
+
+                if errors:
+                    for error in errors:
+                        st.error(error)
+                else:
+                    try:
+                        locked_updates = prepare_monitoring_payload({
+                            "status": sa_locked_status,
+                            "numeric_value": sa_locked_value,
+                            "progress_text": sa_locked_progress,
+                            "risks": sa_locked_risks,
+                            "npa_link": sa_locked_npa,
+                        })
+                        correct_locked_request(
+                            request_id=int(locked_request_id),
+                            updates=locked_updates,
+                            reason=clean(sa_locked_reason).strip(),
+                            user=current_user,
+                        )
+                        try:
+                            locked_chain = schemes.parse_chain(locked_row.get("approval_chain"))
+                            if locked_chain:
+                                locked_last_stage = locked_chain[-1]
+                                notify_events.notify_superadmin_correction(
+                                    locked_last_stage.get("email", ""),
+                                    locked_last_stage.get("name", ""),
+                                    clean(locked_row.get("strat_code")),
+                                    clean(locked_row.get("year")),
+                                    clean(locked_row.get("quarter")),
+                                    reason=clean(sa_locked_reason).strip(),
+                                    editor_name=(
+                                        clean(current_user.get("full_name"))
+                                        or clean(current_user.get("name"))
+                                        or "Супер-адміністратор"
+                                    ),
+                                    kind=clean(locked_row.get("object_kind")) or "measure",
+                                )
+                        except Exception as notify_exc:
+                            show_warning(
+                                "Коригування збережено, але останній ланці не відправлено миттєвий лист.",
+                                notify_exc,
+                                "Email після коригування закритої заявки",
+                            )
+                        st.session_state["sa_locked_correction_notice"] = (
+                            f"Заявку ID {int(locked_request_id)} скориговано. Вона залишається остаточно закритою."
+                        )
+                        monitoring_data.invalidate_monitoring_cache()
+                        pass  # no explicit rerun: the triggering user action completes in this run
+                    except TransitionRejected as exc:
+                        st.error(exc.message)
+                    except Exception as exc:
+                        show_incident(exc, context="Атомарне коригування закритої заявки")
+
+        correction_notice = st.session_state.get("sa_locked_correction_notice")
+        if correction_notice:
+            st.success(correction_notice)
+            if st.button(
+                "Зрозуміло, приховати це повідомлення",
+                key=f"dismiss_sa_locked_correction_notice_{int(locked_request_id)}",
+            ):
+                st.session_state.pop("sa_locked_correction_notice", None)
+                pass  # no explicit rerun: the triggering user action completes in this run
+
+
+    # ТЗ-правка (09.07.2026, п.3): панель «Сповіщення погодження» прибрано з адмінки.
+
     # ──────────────────────────────────────────────
-    # ЗАКРИТТЯ ЗАХОДУ ВРУЧНУ (admin → super_admin)
+    # РЕЖИМ РОБОТИ АДМІНІСТРУВАННЯ
     # ──────────────────────────────────────────────
 
-
-    _closeout_scope_df = filter_actions_for_user(
-        strat_df,
-        current_user,
-        executor_columns=["resp_main", "resp_co_1", "Головний\nвиконавець", "Співвиконавець"],
-    )
-    _measure_rows = (
-        _closeout_scope_df[
-            _closeout_scope_df["code"].astype(str).str.count(r"\.") >= 3
-        ].copy()
-        if "code" in _closeout_scope_df.columns else pd.DataFrame()
-    )
-    _measure_options = []
-    _measure_label_by_code = {}
-    if not _measure_rows.empty:
-        for _, _measure_row in _measure_rows.iterrows():
-            _measure_code = clean(_measure_row.get("code")).strip()
-            if not _measure_code or _measure_code in _measure_label_by_code:
-                continue
-            _measure_name = clean(_measure_row.get("name")) or "Назву не зазначено"
-            _measure_label_by_code[_measure_code] = f"{_measure_code} | {_measure_name}"
-            _measure_options.append(_measure_label_by_code[_measure_code])
+    if _is_global_superadmin_view:
+        # Глобальний супер-адмін працює лише в режимі огляду; службові режими зміни даних приховані.
+        _admin_work_modes = [
+            "Основний режим координатора",
+        ]
+    elif _is_superadmin_current:
+        _admin_work_modes = [
+            "Основний режим координатора",
+            "Коригування закритих заявок",
+        ]
+    else:
+        _admin_work_modes = [
+            "Основний режим координатора",
+            "Ручне закриття заходів",
+        ]
+    if st.session_state.get("admin_work_mode") not in _admin_work_modes:
+        st.session_state["admin_work_mode"] = _admin_work_modes[0]
 
     st.markdown(
-        '<div class="card"><div class="card-title">Закриття заходу вручну</div>',
+        '<div class="admin-control-label">Режим адміністрування</div>',
         unsafe_allow_html=True,
     )
+    admin_work_mode = st.radio(
+        "Режим адміністрування",
+        _admin_work_modes,
+        horizontal=True,
+        key="admin_work_mode",
+        label_visibility="collapsed",
+    )
 
-    closeout_df = load_closeout_requests()
+    if (
+        admin_work_mode == "Основний режим координатора"
+        and st.session_state.get("superadmin_closeout_decision_notice")
+    ):
+        st.success(st.session_state["superadmin_closeout_decision_notice"])
+        if st.button(
+            "Зрозуміло, приховати це повідомлення",
+            key="dismiss_superadmin_closeout_decision_notice",
+        ):
+            st.session_state.pop("superadmin_closeout_decision_notice", None)
+            pass  # no explicit rerun: the triggering user action completes in this run
 
-    # P0-02: не приховуємо підтверджене ручне закриття з розірваною
-    # матеріалізацією. Це лише діагностика; ремонт даних виконується окремим SQL.
-    if is_super_admin_user(current_user):
-        _closeout_integrity = closeout_integrity_issues(load_manual_closeout_records())
-        if not _closeout_integrity.empty:
-            _broken_codes = ", ".join(sorted(set(_closeout_integrity["strat_code"].astype(str))))
-            st.error(
-                "Виявлено підтверджені ручні закриття без коректної матеріалізованої "
-                f"заявки: {_broken_codes}. Вони потребують звірки даних; система не "
-                "буде маскувати цей стан як звичайну заявку на розгляді."
-            )
+    if (
+        admin_work_mode == "Основний режим координатора"
+        and st.session_state.get("superadmin_request_decision_notice")
+    ):
+        st.success(st.session_state["superadmin_request_decision_notice"])
+        if st.button(
+            "Зрозуміло, приховати це повідомлення",
+            key="dismiss_superadmin_request_decision_notice",
+        ):
+            st.session_state.pop("superadmin_request_decision_notice", None)
+            pass  # no explicit rerun: the triggering user action completes in this run
 
-    if is_admin_user(current_user):
-        st.caption(
-            "Подати запит на ручне закриття заходу за конкретний квартал. "
-            "Після підтвердження супер-адміном дані стають офіційними відомостями моніторингу."
+    if (
+        _is_superadmin_current
+        and not _is_global_superadmin_view
+        and admin_work_mode == "Основний режим координатора"
+    ):
+        with st.expander(
+            "Заявки закріплених адміністраторів (ті, що на розгляді)",
+            expanded=False,
+        ):
+            _assigned_rows = _assigned_admin_requests(_all_access_df)
+            if not _assigned_rows:
+                st.info("Заявок на поточній ланці закріплених адміністраторів немає.")
+            else:
+                _assigned_frame = pd.DataFrame(
+                    [row.to_dict() for row, _ in _assigned_rows]
+                )
+                _coordinator_by_id = {
+                    clean(row.get("id")): coordinator for row, coordinator in _assigned_rows
+                }
+                _assigned_frame = _sort_by_ssp(_assigned_frame)
+                _assigned_table_rows = []
+                for _, row in _assigned_frame.iterrows():
+                    row_values = _request_table_values(
+                        row,
+                        coordinator=_coordinator_by_id.get(clean(row.get("id")), "—"),
+                    )
+                    review_days = _review_days(row.get("submitted_at"))
+                    row_values.insert(1, review_days if review_days is not None else "—")
+                    _assigned_table_rows.append(row_values)
+                _assigned_headers = _REQUEST_TABLE_HEADERS.copy()
+                _assigned_headers.insert(12, "Координатор")
+                _assigned_headers.insert(1, "На розгляді (днів)")
+                _render_html_table(
+                    _assigned_headers,
+                    _assigned_table_rows,
+                    column_widths={
+                        "Назва заходу": 300,
+                        "Опис прогресу": 300,
+                        "Ризики / проблеми / відхилення": 300,
+                        "Посилання на НПА": 260,
+                        "Координатор": 260,
+                        "Особа, яка подала заявку": 260,
+                        "Номер телефону": 190,
+                        "Дата подання": 190,
+                    },
+                    enforce_column_widths=True,
+                    header_alignment="center",
+                )
+
+    if admin_work_mode == "Коригування закритих заявок":
+        _render_locked_correction_mode(_all_access_df)
+        return
+
+    if admin_work_mode == "Ручне закриття заходів":
+        # ──────────────────────────────────────────────
+        # ЗАКРИТТЯ ЗАХОДУ ВРУЧНУ (admin → super_admin)
+        # ──────────────────────────────────────────────
+
+
+        _closeout_scope_df = filter_actions_for_user(
+            strat_df,
+            current_user,
+            executor_columns=["resp_main", "resp_co_1", "Головний\nвиконавець", "Співвиконавець"],
         )
-        if not _measure_options:
-            st.info("Для вашої зони відповідальності заходів для ручного закриття не знайдено.")
-            co_submit = False
-        else:
-            co_measure_label = st.selectbox(
-                "Захід",
-                _measure_options,
-                key="closeout_measure_label",
+        _measure_rows = (
+            _closeout_scope_df[
+                _closeout_scope_df["code"].astype(str).str.count(r"\.") >= 3
+            ].copy()
+            if "code" in _closeout_scope_df.columns else pd.DataFrame()
+        )
+        _measure_options = []
+        _measure_label_by_code = {}
+        if not _measure_rows.empty:
+            for _, _measure_row in _measure_rows.iterrows():
+                _measure_code = clean(_measure_row.get("code")).strip()
+                if not _measure_code or _measure_code in _measure_label_by_code:
+                    continue
+                _measure_name = clean(_measure_row.get("name")) or "Назву не зазначено"
+                _measure_label_by_code[_measure_code] = f"{_measure_code} | {_measure_name}"
+                _measure_options.append(_measure_label_by_code[_measure_code])
+
+        st.markdown(
+            '<div class="card"><div class="card-title">Закриття заходу вручну</div>',
+            unsafe_allow_html=True,
+        )
+
+        closeout_df = load_closeout_requests()
+
+        # P0-02: не приховуємо підтверджене ручне закриття з розірваною
+        # матеріалізацією. Це лише діагностика; ремонт даних виконується окремим SQL.
+        if is_super_admin_user(current_user):
+            _closeout_integrity = closeout_integrity_issues(load_manual_closeout_records())
+            if not _closeout_integrity.empty:
+                _broken_codes = ", ".join(sorted(set(_closeout_integrity["strat_code"].astype(str))))
+                st.error(
+                    "Виявлено підтверджені ручні закриття без коректної матеріалізованої "
+                    f"заявки: {_broken_codes}. Вони потребують звірки даних; система не "
+                    "буде маскувати цей стан як звичайну заявку на розгляді."
+                )
+
+        if is_admin_user(current_user):
+            st.caption(
+                "Подати запит на ручне закриття заходу за конкретний квартал. "
+                "Після підтвердження супер-адміном дані стають офіційними відомостями моніторингу."
             )
-            co_code = co_measure_label.split("|", 1)[0].strip()
-            _co_measure = _measure_rows[
-                _measure_rows["code"].astype(str).str.strip() == co_code
-            ]
-            _co_measure_row = _co_measure.iloc[0] if not _co_measure.empty else pd.Series(dtype=object)
-            _co_unit = clean(_co_measure_row.get("unit"))
-            _co_indicator = clean(_co_measure_row.get("indicator"))
-            _co_object_name = clean(_co_measure_row.get("name"))
-            _co_product_type = clean(_co_measure_row.get("product_type")) or "—"
-            _co_department = (
-                clean(_co_measure_row.get("resp_main"))
-                or clean(_co_measure_row.get("department"))
-            )
-            _co_start = clean(_co_measure_row.get("start_date_plan")) or "—"
-            _co_end = clean(_co_measure_row.get("end_date_plan")) or "—"
-            _co_target_items = [
-                f"{year}: {clean(_co_measure_row.get(f'target_{year}'))}"
-                for year in PLAN_YEARS
-                if clean(_co_measure_row.get(f"target_{year}"))
-            ]
-            _co_targets_label = " · ".join(_co_target_items) or "—"
-            st.markdown(
-                f"""
+            if not _measure_options:
+                st.info("Для вашої зони відповідальності заходів для ручного закриття не знайдено.")
+                co_submit = False
+            else:
+                co_measure_label = st.selectbox(
+                    "Захід",
+                    _measure_options,
+                    key="closeout_measure_label",
+                )
+                co_code = co_measure_label.split("|", 1)[0].strip()
+                _co_measure = _measure_rows[
+                    _measure_rows["code"].astype(str).str.strip() == co_code
+                ]
+                _co_measure_row = _co_measure.iloc[0] if not _co_measure.empty else pd.Series(dtype=object)
+                _co_unit = clean(_co_measure_row.get("unit"))
+                _co_indicator = clean(_co_measure_row.get("indicator"))
+                _co_object_name = clean(_co_measure_row.get("name"))
+                _co_product_type = clean(_co_measure_row.get("product_type")) or "—"
+                _co_department = (
+                    clean(_co_measure_row.get("resp_main"))
+                    or clean(_co_measure_row.get("department"))
+                )
+                _co_start = clean(_co_measure_row.get("start_date_plan")) or "—"
+                _co_end = clean(_co_measure_row.get("end_date_plan")) or "—"
+                _co_target_items = [
+                    f"{year}: {clean(_co_measure_row.get(f'target_{year}'))}"
+                    for year in PLAN_YEARS
+                    if clean(_co_measure_row.get(f"target_{year}"))
+                ]
+                _co_targets_label = " · ".join(_co_target_items) or "—"
+                st.markdown(
+                    f"""
                 <div class="review-box">
                     <div class="review-title">{_esc(co_code)} — {_esc(_co_object_name or '—')}</div>
                     <div><b>Індикатор виконання:</b> {_esc(_co_indicator or '—')}</div>
@@ -3577,177 +3584,177 @@ if admin_work_mode == "Ручне закриття заходів":
                     <div><b>Цільові орієнтири:</b> {_esc(_co_targets_label)}</div>
                 </div>
                 """,
-                unsafe_allow_html=True,
-            )
-
-            co_year_col, co_quarter_col = st.columns(2)
-            with co_year_col:
-                co_year = st.selectbox("Рік", list(range(2026, 2035)), key="closeout_year")
-            _co_quarter_options = (
-                ["III", "IV"] if int(co_year) == 2026 else ["I", "II", "III", "IV"]
-            )
-            if st.session_state.get("closeout_quarter") not in _co_quarter_options:
-                st.session_state["closeout_quarter"] = _co_quarter_options[0]
-            with co_quarter_col:
-                co_quarter = st.selectbox(
-                    "Квартал", _co_quarter_options, key="closeout_quarter"
+                    unsafe_allow_html=True,
                 )
 
-            _co_duplicate = _active_closeout_for_period(
-                closeout_df, co_code, co_year, co_quarter, _co_unit,
-            )
-            if _co_duplicate is not None:
-                st.warning(_closeout_duplicate_message(_co_duplicate, co_year, co_quarter))
-
-            _co_target = clean(_co_measure_row.get(f"target_{co_year}"))
-            _co_future_targets = [
-                _co_measure_row.get(f"target_{year}", "")
-                for year in range(int(co_year) + 1, 2035)
-            ]
-
-            with st.form("closeout_request_form"):
-                co_fact_status = st.selectbox(
-                    "Статус виконання",
-                    list(SUBMISSION_STATUS_OPTIONS),
+                co_year_col, co_quarter_col = st.columns(2)
+                with co_year_col:
+                    co_year = st.selectbox("Рік", list(range(2026, 2035)), key="closeout_year")
+                _co_quarter_options = (
+                    ["III", "IV"] if int(co_year) == 2026 else ["I", "II", "III", "IV"]
                 )
-                co_fact_value = st.text_input("Фактичне значення")
-                co_reason = st.text_area("Підстава для ручного закриття")
-                co_npa = st.text_area(
-                    "Посилання на НПА / джерела (по одному в рядку, опційно)",
-                    placeholder="https://zakon.rada.gov.ua/...\nhttps://docs.google.com/...",
-                )
-                co_evidence = st.text_area("Ризики / додаткові пояснення (опційно)")
-                co_submit = st.form_submit_button(
-                    "Закрити вручну" if is_super_admin_user(current_user)
-                    else "Надіслати на підтвердження супер-адміну",
-                    disabled=_co_duplicate is not None,
-                )
-
-            if st.session_state.get("closeout_submit_notice"):
-                st.success(st.session_state["closeout_submit_notice"])
-                if st.button(
-                    "Зрозуміло, приховати це повідомлення",
-                    key="dismiss_closeout_submit_notice",
-                ):
-                    st.session_state.pop("closeout_submit_notice", None)
-                    pass  # no explicit rerun: the triggering user action completes in this run
-
-            if co_submit:
-                form_errors = []
-                if int(co_year) == 2026 and _quarter_number(co_quarter) in {1, 2}:
-                    form_errors.append(
-                        "Ручне закриття за I–II квартали 2026 року недоступне: "
-                        "ці квартали перебувають поза періодом моніторингу."
-                    )
-                if not clean(co_reason).strip():
-                    form_errors.append("Підстава для ручного закриття є обов'язковою.")
-                if not clean(co_fact_value).strip():
-                    form_errors.append("Зазначте фактичне значення.")
-                else:
-                    value_ok, value_error = validate_fact_value_for_target(
-                        co_fact_value, _co_unit, _co_target, _co_future_targets,
-                    )
-                    if not value_ok:
-                        form_errors.append(value_error)
-                conflict_error = status_value_conflict(
-                    co_fact_status, co_fact_value, _co_target, _co_unit,
-                    co_code, _co_future_targets,
-                )
-                if conflict_error:
-                    form_errors.append(conflict_error)
-
-                # Повторна перевірка безпосередньо перед RPC; база лишається
-                # остаточним захистом від одночасної роботи двох користувачів.
-                load_closeout_requests.clear()
-                latest_closeouts = load_closeout_requests()
-                runtime_duplicate = _active_closeout_for_period(
-                    latest_closeouts, co_code, co_year, co_quarter, _co_unit,
-                )
-                if runtime_duplicate is not None:
-                    form_errors.append(
-                        _closeout_duplicate_message(runtime_duplicate, co_year, co_quarter)
+                if st.session_state.get("closeout_quarter") not in _co_quarter_options:
+                    st.session_state["closeout_quarter"] = _co_quarter_options[0]
+                with co_quarter_col:
+                    co_quarter = st.selectbox(
+                        "Квартал", _co_quarter_options, key="closeout_quarter"
                     )
 
-                if form_errors:
-                    for message in dict.fromkeys(form_errors):
-                        st.error(message)
-                else:
-                    try:
-                        route = resolve_manual_closeout_route(current_user)
-                        is_super = is_super_admin_user(current_user)
-                        payload = {
-                            "strat_code": co_code,
-                            "period_year": str(co_year),
-                            "period_quarter": co_quarter,
-                            "scope": "Квартал",
-                            "npa_links": clean(co_npa).strip(),
-                            "admin_id": current_user.get("full_name", "") or current_user.get("id", ""),
-                            "admin_email": current_user.get("email", ""),
-                            "reason": clean(co_reason).strip(),
-                            "evidence_note": clean(co_evidence).strip(),
-                            "fact_status": co_fact_status,
-                            "fact_value": co_fact_value,
-                            # База вимагає fact_progress_text; єдине обов'язкове
-                            # пояснення користувача передається сюди без дублювання поля.
-                            "fact_progress_text": clean(co_reason).strip(),
-                            "department": _co_department,
-                            "object_name": _co_object_name,
-                            "indicator_name": _co_indicator,
-                            "approval_status": "Підтверджено" if is_super else "Очікує підтвердження",
-                            **({
-                                "superadmin_id": current_user.get("id", ""),
-                                "decided_at": datetime.now(timezone.utc).isoformat(),
-                                "head_status": "Очікує реакції",
-                            } if is_super else {}),
-                            **route,
-                        }
-                        prepared_payload = prepare_closeout_payload(payload)
-                        result = create_closeout(
-                            payload=prepared_payload,
-                            user=current_user,
-                        )
-                        carried_quarters = []
-                        if is_super:
-                            closeout_id = int(result.data.get("closeout_id"))
-                            carried_quarters = _reconcile_confirmed_closeout(
-                                closeout_id,
-                                prepared_payload,
-                                _co_measure_row,
-                                transition_result=result,
-                            )
-                        notice = (
-                            "Захід закрито вручну; офіційні дані записано в моніторинг."
-                            if is_super else
-                            "Запит на ручне закриття надіслано на підтвердження відповідальному супер-адміну."
-                        )
-                        if carried_quarters:
-                            notice += " " + _carry_quarters_text(carried_quarters, co_year)
-                        st.session_state["closeout_submit_notice"] = notice
-                        load_closeout_requests.clear()
-                        load_manual_closeouts.clear()
-                        monitoring_data.invalidate_monitoring_cache()
+                _co_duplicate = _active_closeout_for_period(
+                    closeout_df, co_code, co_year, co_quarter, _co_unit,
+                )
+                if _co_duplicate is not None:
+                    st.warning(_closeout_duplicate_message(_co_duplicate, co_year, co_quarter))
+
+                _co_target = clean(_co_measure_row.get(f"target_{co_year}"))
+                _co_future_targets = [
+                    _co_measure_row.get(f"target_{year}", "")
+                    for year in range(int(co_year) + 1, 2035)
+                ]
+
+                with st.form("closeout_request_form"):
+                    co_fact_status = st.selectbox(
+                        "Статус виконання",
+                        list(SUBMISSION_STATUS_OPTIONS),
+                    )
+                    co_fact_value = st.text_input("Фактичне значення")
+                    co_reason = st.text_area("Підстава для ручного закриття")
+                    co_npa = st.text_area(
+                        "Посилання на НПА / джерела (по одному в рядку, опційно)",
+                        placeholder="https://zakon.rada.gov.ua/...\nhttps://docs.google.com/...",
+                    )
+                    co_evidence = st.text_area("Ризики / додаткові пояснення (опційно)")
+                    co_submit = st.form_submit_button(
+                        "Закрити вручну" if is_super_admin_user(current_user)
+                        else "Надіслати на підтвердження супер-адміну",
+                        disabled=_co_duplicate is not None,
+                    )
+
+                if st.session_state.get("closeout_submit_notice"):
+                    st.success(st.session_state["closeout_submit_notice"])
+                    if st.button(
+                        "Зрозуміло, приховати це повідомлення",
+                        key="dismiss_closeout_submit_notice",
+                    ):
+                        st.session_state.pop("closeout_submit_notice", None)
                         pass  # no explicit rerun: the triggering user action completes in this run
-                    except TransitionRejected as exc:
-                        st.error(exc.message)
-                    except Exception as exc:
-                        show_incident(exc, context="Атомарне подання запиту на ручне закриття заходу")
-    else:
-        st.info("Подання запиту на закриття заходу доступне лише адміністратору або супер-адміну.")
 
-    closeout_df = load_closeout_requests()
+                if co_submit:
+                    form_errors = []
+                    if int(co_year) == 2026 and _quarter_number(co_quarter) in {1, 2}:
+                        form_errors.append(
+                            "Ручне закриття за I–II квартали 2026 року недоступне: "
+                            "ці квартали перебувають поза періодом моніторингу."
+                        )
+                    if not clean(co_reason).strip():
+                        form_errors.append("Підстава для ручного закриття є обов'язковою.")
+                    if not clean(co_fact_value).strip():
+                        form_errors.append("Зазначте фактичне значення.")
+                    else:
+                        value_ok, value_error = validate_fact_value_for_target(
+                            co_fact_value, _co_unit, _co_target, _co_future_targets,
+                        )
+                        if not value_ok:
+                            form_errors.append(value_error)
+                    conflict_error = status_value_conflict(
+                        co_fact_status, co_fact_value, _co_target, _co_unit,
+                        co_code, _co_future_targets,
+                    )
+                    if conflict_error:
+                        form_errors.append(conflict_error)
 
-    if is_super_admin_user(current_user):
-        st.markdown('<div class="card-title" style="margin-top:18px;">Підтвердження закриття заходів (супер-адмін)</div>', unsafe_allow_html=True)
+                    # Повторна перевірка безпосередньо перед RPC; база лишається
+                    # остаточним захистом від одночасної роботи двох користувачів.
+                    load_closeout_requests.clear()
+                    latest_closeouts = load_closeout_requests()
+                    runtime_duplicate = _active_closeout_for_period(
+                        latest_closeouts, co_code, co_year, co_quarter, _co_unit,
+                    )
+                    if runtime_duplicate is not None:
+                        form_errors.append(
+                            _closeout_duplicate_message(runtime_duplicate, co_year, co_quarter)
+                        )
 
-        pending_closeouts = closeout_df[closeout_df["approval_status"] == "Очікує підтвердження"] if not closeout_df.empty else pd.DataFrame()
-
-        if pending_closeouts.empty:
-            st.info("Запитів на закриття, що очікують підтвердження, немає.")
+                    if form_errors:
+                        for message in dict.fromkeys(form_errors):
+                            st.error(message)
+                    else:
+                        try:
+                            route = resolve_manual_closeout_route(current_user)
+                            is_super = is_super_admin_user(current_user)
+                            payload = {
+                                "strat_code": co_code,
+                                "period_year": str(co_year),
+                                "period_quarter": co_quarter,
+                                "scope": "Квартал",
+                                "npa_links": clean(co_npa).strip(),
+                                "admin_id": current_user.get("full_name", "") or current_user.get("id", ""),
+                                "admin_email": current_user.get("email", ""),
+                                "reason": clean(co_reason).strip(),
+                                "evidence_note": clean(co_evidence).strip(),
+                                "fact_status": co_fact_status,
+                                "fact_value": co_fact_value,
+                                # База вимагає fact_progress_text; єдине обов'язкове
+                                # пояснення користувача передається сюди без дублювання поля.
+                                "fact_progress_text": clean(co_reason).strip(),
+                                "department": _co_department,
+                                "object_name": _co_object_name,
+                                "indicator_name": _co_indicator,
+                                "approval_status": "Підтверджено" if is_super else "Очікує підтвердження",
+                                **({
+                                    "superadmin_id": current_user.get("id", ""),
+                                    "decided_at": datetime.now(timezone.utc).isoformat(),
+                                    "head_status": "Очікує реакції",
+                                } if is_super else {}),
+                                **route,
+                            }
+                            prepared_payload = prepare_closeout_payload(payload)
+                            result = create_closeout(
+                                payload=prepared_payload,
+                                user=current_user,
+                            )
+                            carried_quarters = []
+                            if is_super:
+                                closeout_id = int(result.data.get("closeout_id"))
+                                carried_quarters = _reconcile_confirmed_closeout(
+                                    closeout_id,
+                                    prepared_payload,
+                                    _co_measure_row,
+                                    transition_result=result,
+                                )
+                            notice = (
+                                "Захід закрито вручну; офіційні дані записано в моніторинг."
+                                if is_super else
+                                "Запит на ручне закриття надіслано на підтвердження відповідальному супер-адміну."
+                            )
+                            if carried_quarters:
+                                notice += " " + _carry_quarters_text(carried_quarters, co_year)
+                            st.session_state["closeout_submit_notice"] = notice
+                            load_closeout_requests.clear()
+                            load_manual_closeouts.clear()
+                            monitoring_data.invalidate_monitoring_cache()
+                            pass  # no explicit rerun: the triggering user action completes in this run
+                        except TransitionRejected as exc:
+                            st.error(exc.message)
+                        except Exception as exc:
+                            show_incident(exc, context="Атомарне подання запиту на ручне закриття заходу")
         else:
-            for _, co_row in pending_closeouts.iterrows():
-                with st.container():
-                    st.markdown(
-                        f"""
+            st.info("Подання запиту на закриття заходу доступне лише адміністратору або супер-адміну.")
+
+        closeout_df = load_closeout_requests()
+
+        if is_super_admin_user(current_user):
+            st.markdown('<div class="card-title" style="margin-top:18px;">Підтвердження закриття заходів (супер-адмін)</div>', unsafe_allow_html=True)
+
+            pending_closeouts = closeout_df[closeout_df["approval_status"] == "Очікує підтвердження"] if not closeout_df.empty else pd.DataFrame()
+
+            if pending_closeouts.empty:
+                st.info("Запитів на закриття, що очікують підтвердження, немає.")
+            else:
+                for _, co_row in pending_closeouts.iterrows():
+                    with st.container():
+                        st.markdown(
+                            f"""
                         <div class="review-box">
                             <div class="admin-request-nature manual"><b>Запит на ручне закриття.</b> Адміністратор просить підтвердити офіційне закриття заходу без звичайної заявки ССП.</div>
                             <div class="review-title">Захід {clean(co_row.get("strat_code",""))}
@@ -3760,639 +3767,634 @@ if admin_work_mode == "Ручне закриття заходів":
                             <div><b>Маршрутизація:</b> {clean(co_row.get("routing_note", ""))}</div>
                         </div>
                         """,
-                        unsafe_allow_html=True
-                    )
-                    co_decision_comment = st.text_input(
-                        "Коментар рішення (опційно)",
-                        key=f"co_decision_comment_{co_row.get('id')}"
-                    )
-                    co_col1, co_col2 = st.columns(2)
-                    with co_col1:
-                        co_approve = st.button("Підтвердити", key=f"co_approve_{co_row.get('id')}", use_container_width=True)
-                    with co_col2:
-                        co_reject = st.button("Відхилити", key=f"co_reject_{co_row.get('id')}", use_container_width=True)
+                            unsafe_allow_html=True
+                        )
+                        co_decision_comment = st.text_input(
+                            "Коментар рішення (опційно)",
+                            key=f"co_decision_comment_{co_row.get('id')}"
+                        )
+                        co_col1, co_col2 = st.columns(2)
+                        with co_col1:
+                            co_approve = st.button("Підтвердити", key=f"co_approve_{co_row.get('id')}", use_container_width=True)
+                        with co_col2:
+                            co_reject = st.button("Відхилити", key=f"co_reject_{co_row.get('id')}", use_container_width=True)
 
-                    if co_approve or co_reject:
-                        new_co_status = "Підтверджено" if co_approve else "Відхилено"
-                        try:
-                            _co_code = clean(co_row.get("strat_code", ""))
-                            _head_user = None
-                            if new_co_status == "Підтверджено":
-                                try:
-                                    _m = strat_df[strat_df["code"].astype(str).str.strip() == _co_code]
-                                    _dept = str(
-                                        _m.iloc[0].get("resp_main", "")
-                                        or _m.iloc[0].get("department", "")
-                                    ) if not _m.empty else ""
-                                    _idx = re.findall(r"\d+", _dept)
-                                    _idx = _idx[0] if _idx else ""
-                                    from config.users import get_users_by_role
-                                    _heads = [
-                                        u for u in get_users_by_role("ssp_head").values()
-                                        if str(u.get("ssp_index")) == _idx
-                                    ]
-                                    _head_user = _heads[0] if _heads else None
-                                except Exception as lookup_exc:
-                                    show_warning(
-                                        "Рішення буде збережено, але не вдалося визначити керівника ССП для листа.",
-                                        lookup_exc,
-                                        "Визначення керівника ССП для ручного закриття",
-                                    )
+                        if co_approve or co_reject:
+                            new_co_status = "Підтверджено" if co_approve else "Відхилено"
+                            try:
+                                _co_code = clean(co_row.get("strat_code", ""))
+                                _head_user = None
+                                if new_co_status == "Підтверджено":
+                                    try:
+                                        _m = strat_df[strat_df["code"].astype(str).str.strip() == _co_code]
+                                        _dept = str(
+                                            _m.iloc[0].get("resp_main", "")
+                                            or _m.iloc[0].get("department", "")
+                                        ) if not _m.empty else ""
+                                        _idx = re.findall(r"\d+", _dept)
+                                        _idx = _idx[0] if _idx else ""
+                                        from config.users import get_users_by_role
+                                        _heads = [
+                                            u for u in get_users_by_role("ssp_head").values()
+                                            if str(u.get("ssp_index")) == _idx
+                                        ]
+                                        _head_user = _heads[0] if _heads else None
+                                    except Exception as lookup_exc:
+                                        show_warning(
+                                            "Рішення буде збережено, але не вдалося визначити керівника ССП для листа.",
+                                            lookup_exc,
+                                            "Визначення керівника ССП для ручного закриття",
+                                        )
 
-                            decision_result = decide_closeout(
-                                closeout_id=int(co_row.get("id")),
-                                expected_status="Очікує підтвердження",
-                                new_status=new_co_status,
-                                decision_comment=clean(co_decision_comment),
-                                head_email=clean((_head_user or {}).get("email", "")),
-                                user=current_user,
-                            )
-                            carried_quarters = []
-                            if new_co_status == "Підтверджено":
-                                _matrix_row = _m.iloc[0] if not _m.empty else {}
-                                confirmed_record = co_row.to_dict()
-                                confirmed_record["approval_status"] = "Підтверджено"
-                                carried_quarters = _reconcile_confirmed_closeout(
-                                    int(co_row.get("id")),
-                                    confirmed_record,
-                                    _matrix_row,
-                                    transition_result=decision_result,
+                                decision_result = decide_closeout(
+                                    closeout_id=int(co_row.get("id")),
+                                    expected_status="Очікує підтвердження",
+                                    new_status=new_co_status,
+                                    decision_comment=clean(co_decision_comment),
+                                    head_email=clean((_head_user or {}).get("email", "")),
+                                    user=current_user,
                                 )
-
-                            if new_co_status == "Підтверджено" and _head_user:
-                                try:
-                                    notify_events.notify_closeout_to_head(
-                                        _head_user.get("email", ""),
-                                        _head_user.get("full_name", ""),
-                                        _co_code,
-                                        clean(co_row.get("period_year", "")),
-                                        clean(co_row.get("period_quarter", "")),
-                                        clean(co_row.get("reason", "")),
-                                        clean(co_decision_comment),
-                                    )
-                                except Exception as notify_exc:
-                                    show_warning(
-                                        "Закриття підтверджено, але керівнику ССП не відправлено миттєвий лист.",
-                                        notify_exc,
-                                        "Email керівнику ССП після ручного закриття",
+                                carried_quarters = []
+                                if new_co_status == "Підтверджено":
+                                    _matrix_row = _m.iloc[0] if not _m.empty else {}
+                                    confirmed_record = co_row.to_dict()
+                                    confirmed_record["approval_status"] = "Підтверджено"
+                                    carried_quarters = _reconcile_confirmed_closeout(
+                                        int(co_row.get("id")),
+                                        confirmed_record,
+                                        _matrix_row,
+                                        transition_result=decision_result,
                                     )
 
-                            load_closeout_requests.clear()
-                            load_manual_closeouts.clear()
-                            decision_notice = f"Запит на закриття заходу {new_co_status.lower()}."
-                            if carried_quarters:
-                                decision_notice += " " + _carry_quarters_text(
-                                    carried_quarters, co_row.get("period_year"),
-                                )
-                            st.session_state["closeout_submit_notice"] = decision_notice
-                            monitoring_data.invalidate_monitoring_cache()
-                            pass  # no explicit rerun: the triggering user action completes in this run
-                        except TransitionRejected as exc:
-                            st.error(exc.message)
-                        except Exception as exc:
-                            show_incident(exc, context="Атомарне рішення щодо ручного закриття")
+                                if new_co_status == "Підтверджено" and _head_user:
+                                    try:
+                                        notify_events.notify_closeout_to_head(
+                                            _head_user.get("email", ""),
+                                            _head_user.get("full_name", ""),
+                                            _co_code,
+                                            clean(co_row.get("period_year", "")),
+                                            clean(co_row.get("period_quarter", "")),
+                                            clean(co_row.get("reason", "")),
+                                            clean(co_decision_comment),
+                                        )
+                                    except Exception as notify_exc:
+                                        show_warning(
+                                            "Закриття підтверджено, але керівнику ССП не відправлено миттєвий лист.",
+                                            notify_exc,
+                                            "Email керівнику ССП після ручного закриття",
+                                        )
 
-    # ── Розбіжності «ручне закриття vs подана заявка» + заперечення керівників ──
-    if is_super_admin_user(current_user) and not closeout_df.empty:
-        for _col in ("dispute_status", "dispute_note", "dispute_request_id",
-                     "head_status", "head_comment"):
-            if _col not in closeout_df.columns:
-                closeout_df[_col] = ""
+                                load_closeout_requests.clear()
+                                load_manual_closeouts.clear()
+                                decision_notice = f"Запит на закриття заходу {new_co_status.lower()}."
+                                if carried_quarters:
+                                    decision_notice += " " + _carry_quarters_text(
+                                        carried_quarters, co_row.get("period_year"),
+                                    )
+                                st.session_state["closeout_submit_notice"] = decision_notice
+                                monitoring_data.invalidate_monitoring_cache()
+                                pass  # no explicit rerun: the triggering user action completes in this run
+                            except TransitionRejected as exc:
+                                st.error(exc.message)
+                            except Exception as exc:
+                                show_incident(exc, context="Атомарне рішення щодо ручного закриття")
 
-        _issues = closeout_df[
-            (closeout_df["approval_status"] == "Підтверджено")
-            & (
-                (closeout_df["dispute_status"].astype(str) == "На розгляді")
-                | (closeout_df["head_status"].astype(str) == "Заперечує")
-            )
-        ]
-        if not _issues.empty:
-            st.markdown(
-                '<div class="card-title" style="margin-top:18px;">⚠️ Розбіжності та заперечення щодо ручних закриттів (супер-адмін)</div>',
-                unsafe_allow_html=True,
-            )
-            for _, _iss in _issues.iterrows():
-                _iss_id = int(_iss.get("id"))
-                _problems = []
-                if str(_iss.get("dispute_status")) == "На розгляді":
-                    _problems.append(f"розбіжність із заявкою №{clean(_iss.get('dispute_request_id'))}: «{clean(_iss.get('dispute_note'))}»")
-                if str(_iss.get("head_status")) == "Заперечує":
-                    _problems.append(f"заперечення керівника ССП: «{clean(_iss.get('head_comment'))}»")
+        # ── Розбіжності «ручне закриття vs подана заявка» + заперечення керівників ──
+        if is_super_admin_user(current_user) and not closeout_df.empty:
+            for _col in ("dispute_status", "dispute_note", "dispute_request_id",
+                         "head_status", "head_comment"):
+                if _col not in closeout_df.columns:
+                    closeout_df[_col] = ""
+
+            _issues = closeout_df[
+                (closeout_df["approval_status"] == "Підтверджено")
+                & (
+                    (closeout_df["dispute_status"].astype(str) == "На розгляді")
+                    | (closeout_df["head_status"].astype(str) == "Заперечує")
+                )
+            ]
+            if not _issues.empty:
                 st.markdown(
-                    f"""<div class="review-box">
+                    '<div class="card-title" style="margin-top:18px;">⚠️ Розбіжності та заперечення щодо ручних закриттів (супер-адмін)</div>',
+                    unsafe_allow_html=True,
+                )
+                for _, _iss in _issues.iterrows():
+                    _iss_id = int(_iss.get("id"))
+                    _problems = []
+                    if str(_iss.get("dispute_status")) == "На розгляді":
+                        _problems.append(f"розбіжність із заявкою №{clean(_iss.get('dispute_request_id'))}: «{clean(_iss.get('dispute_note'))}»")
+                    if str(_iss.get("head_status")) == "Заперечує":
+                        _problems.append(f"заперечення керівника ССП: «{clean(_iss.get('head_comment'))}»")
+                    st.markdown(
+                        f"""<div class="review-box">
                         <div class="review-title">Захід {clean(_iss.get("strat_code",""))} —
                             {clean(_iss.get("period_quarter",""))} · {clean(_iss.get("period_year",""))}</div>
                         <div>{"; ".join(_problems)}</div>
                     </div>""",
-                    unsafe_allow_html=True,
-                )
-                _res_comment = st.text_input("Коментар рішення", key=f"iss_comment_{_iss_id}")
-                _i1, _i2 = st.columns(2)
-                with _i1:
-                    if st.button("🔒 Лишити закриття чинним", key=f"iss_keep_{_iss_id}", use_container_width=True):
-                        try:
-                            supabase.table("closeout_requests").update({
-                                "dispute_status": "Вирішено",
-                                "decision_comment": _res_comment or clean(_iss.get("decision_comment", "")),
-                            }).eq("id", _iss_id).execute()
-                            _dr = _iss.get("dispute_request_id")
-                            if _dr and str(_dr).strip() not in ("", "nan", "None"):
-                                _dr_id = int(float(_dr))
-                                _dr_state_response = (
-                                    supabase.table("monitoring_requests")
-                                    .select("approval_status,chain_stage")
-                                    .eq("id", _dr_id)
-                                    .limit(1)
-                                    .execute()
-                                )
-                                _dr_state = (_dr_state_response.data or [{}])[0]
-                                _return_comment = (
-                                    "Супер-адмін лишив чинним ручне закриття заходу. "
-                                    + (clean(_res_comment) or "Розбіжність вирішено на користь ручного закриття.")
-                                )
-                                atomic_return_request(
-                                    request_id=_dr_id,
-                                    expected_status=clean(_dr_state.get("approval_status")),
-                                    expected_chain_stage=int(_dr_state.get("chain_stage") or 0),
-                                    new_status=schemes.STATUS_RETURNED_BY_SUPERADMIN,
-                                    new_chain_stage=0,
-                                    comment=_return_comment,
-                                    action="Розбіжність вирішено: ручне закриття лишено чинним",
-                                    user=current_user,
-                                    created_by="Супер-адмін / вирішення розбіжності",
-                                )
-                            load_closeout_requests.clear()
-                            load_manual_closeouts.clear()
-                            st.success("Закриття лишено чинним; заявку (якщо була) повернуто подавачу.")
-                            monitoring_data.invalidate_monitoring_cache()
-                            pass  # no explicit rerun: the triggering user action completes in this run
-                        except Exception as exc:
-                            show_incident(exc, context="Збереження рішення щодо розбіжності ручного закриття")
-                with _i2:
-                    if st.button("↩️ Скасувати закриття (заявка йде звичайним шляхом)", key=f"iss_cancel_{_iss_id}", use_container_width=True):
+                        unsafe_allow_html=True,
+                    )
+                    _res_comment = st.text_input("Коментар рішення", key=f"iss_comment_{_iss_id}")
+                    _i1, _i2 = st.columns(2)
+                    with _i1:
+                        if st.button("🔒 Лишити закриття чинним", key=f"iss_keep_{_iss_id}", use_container_width=True):
+                            try:
+                                supabase.table("closeout_requests").update({
+                                    "dispute_status": "Вирішено",
+                                    "decision_comment": _res_comment or clean(_iss.get("decision_comment", "")),
+                                }).eq("id", _iss_id).execute()
+                                _dr = _iss.get("dispute_request_id")
+                                if _dr and str(_dr).strip() not in ("", "nan", "None"):
+                                    _dr_id = int(float(_dr))
+                                    _dr_state_response = (
+                                        supabase.table("monitoring_requests")
+                                        .select("approval_status,chain_stage")
+                                        .eq("id", _dr_id)
+                                        .limit(1)
+                                        .execute()
+                                    )
+                                    _dr_state = (_dr_state_response.data or [{}])[0]
+                                    _return_comment = (
+                                        "Супер-адмін лишив чинним ручне закриття заходу. "
+                                        + (clean(_res_comment) or "Розбіжність вирішено на користь ручного закриття.")
+                                    )
+                                    atomic_return_request(
+                                        request_id=_dr_id,
+                                        expected_status=clean(_dr_state.get("approval_status")),
+                                        expected_chain_stage=int(_dr_state.get("chain_stage") or 0),
+                                        new_status=schemes.STATUS_RETURNED_BY_SUPERADMIN,
+                                        new_chain_stage=0,
+                                        comment=_return_comment,
+                                        action="Розбіжність вирішено: ручне закриття лишено чинним",
+                                        user=current_user,
+                                        created_by="Супер-адмін / вирішення розбіжності",
+                                    )
+                                load_closeout_requests.clear()
+                                load_manual_closeouts.clear()
+                                st.success("Закриття лишено чинним; заявку (якщо була) повернуто подавачу.")
+                                monitoring_data.invalidate_monitoring_cache()
+                                pass  # no explicit rerun: the triggering user action completes in this run
+                            except Exception as exc:
+                                show_incident(exc, context="Збереження рішення щодо розбіжності ручного закриття")
+                    with _i2:
+                        if st.button("↩️ Скасувати закриття (заявка йде звичайним шляхом)", key=f"iss_cancel_{_iss_id}", use_container_width=True):
+                            try:
+                                supabase.table("closeout_requests").update({
+                                    "approval_status": "Скасовано",
+                                    "dispute_status": "Вирішено",
+                                    "decision_comment": _res_comment,
+                                }).eq("id", _iss_id).execute()
+                                _dr = _iss.get("dispute_request_id")
+                                if _dr and str(_dr).strip() not in ("", "nan", "None"):
+                                    write_log(int(float(_dr)),
+                                              "Розбіжність вирішено: ручне закриття скасовано",
+                                              "", "", _res_comment)
+                                load_closeout_requests.clear()
+                                load_manual_closeouts.clear()
+                                st.success("Закриття скасовано. Подана заявка проходить звичайну схему погодження.")
+                                monitoring_data.invalidate_monitoring_cache()
+                                pass  # no explicit rerun: the triggering user action completes in this run
+                            except Exception as exc:
+                                show_incident(exc, context="Скасування ручного закриття під час вирішення розбіжності")
+
+            # Скасування будь-якого підтвердженого закриття
+            _confirmed = closeout_df[closeout_df["approval_status"] == "Підтверджено"]
+            if not _confirmed.empty:
+                with st.expander("↩️ Відкликати підтверджене закриття"):
+                    _rev_options = [
+                        f"#{int(r['id'])} · {clean(r.get('strat_code'))} · {clean(r.get('period_quarter'))} {clean(r.get('period_year'))}"
+                        for _, r in _confirmed.iterrows()
+                    ]
+                    _rev_pick = st.selectbox("Оберіть закриття", _rev_options, key="revoke_closeout_pick")
+                    _rev_comment = st.text_input("Причина відкликання", key="revoke_closeout_comment")
+                    if st.button("Відкликати закриття", key="revoke_closeout_btn"):
+                        _rev_id = int(_rev_pick.split("·")[0].strip().lstrip("#"))
                         try:
                             supabase.table("closeout_requests").update({
                                 "approval_status": "Скасовано",
-                                "dispute_status": "Вирішено",
-                                "decision_comment": _res_comment,
-                            }).eq("id", _iss_id).execute()
-                            _dr = _iss.get("dispute_request_id")
-                            if _dr and str(_dr).strip() not in ("", "nan", "None"):
-                                write_log(int(float(_dr)),
-                                          "Розбіжність вирішено: ручне закриття скасовано",
-                                          "", "", _res_comment)
+                                "decision_comment": _rev_comment,
+                            }).eq("id", _rev_id).execute()
+                            write_log(_rev_id, "Ручне закриття відкликано супер-адміном",
+                                      "Підтверджено", "Скасовано", _rev_comment)
                             load_closeout_requests.clear()
                             load_manual_closeouts.clear()
-                            st.success("Закриття скасовано. Подана заявка проходить звичайну схему погодження.")
+                            st.success("Закриття відкликано.")
                             monitoring_data.invalidate_monitoring_cache()
                             pass  # no explicit rerun: the triggering user action completes in this run
                         except Exception as exc:
-                            show_incident(exc, context="Скасування ручного закриття під час вирішення розбіжності")
+                            show_incident(exc, context="Відкликання підтвердженого ручного закриття")
 
-        # Скасування будь-якого підтвердженого закриття
-        _confirmed = closeout_df[closeout_df["approval_status"] == "Підтверджено"]
-        if not _confirmed.empty:
-            with st.expander("↩️ Відкликати підтверджене закриття"):
-                _rev_options = [
-                    f"#{int(r['id'])} · {clean(r.get('strat_code'))} · {clean(r.get('period_quarter'))} {clean(r.get('period_year'))}"
-                    for _, r in _confirmed.iterrows()
-                ]
-                _rev_pick = st.selectbox("Оберіть закриття", _rev_options, key="revoke_closeout_pick")
-                _rev_comment = st.text_input("Причина відкликання", key="revoke_closeout_comment")
-                if st.button("Відкликати закриття", key="revoke_closeout_btn"):
-                    _rev_id = int(_rev_pick.split("·")[0].strip().lstrip("#"))
-                    try:
-                        supabase.table("closeout_requests").update({
-                            "approval_status": "Скасовано",
-                            "decision_comment": _rev_comment,
-                        }).eq("id", _rev_id).execute()
-                        write_log(_rev_id, "Ручне закриття відкликано супер-адміном",
-                                  "Підтверджено", "Скасовано", _rev_comment)
-                        load_closeout_requests.clear()
-                        load_manual_closeouts.clear()
-                        st.success("Закриття відкликано.")
-                        monitoring_data.invalidate_monitoring_cache()
-                        pass  # no explicit rerun: the triggering user action completes in this run
-                    except Exception as exc:
-                        show_incident(exc, context="Відкликання підтвердженого ручного закриття")
+        st.markdown('</div>', unsafe_allow_html=True)
 
-    st.markdown('</div>', unsafe_allow_html=True)
-
-    # ──────────────────────────────────────────────
-    # АРХІВ (заморожені знімки періодів)
-    # ──────────────────────────────────────────────
+        # ──────────────────────────────────────────────
+        # АРХІВ (заморожені знімки періодів)
+        # ──────────────────────────────────────────────
 
 
 
-    _render_superadmin_bottom_tools()
-    render_footer()
-    st.stop()
+        _render_superadmin_bottom_tools()
+        return
 
-if df.empty:
-    if _is_global_superadmin_view:
-        st.warning("Наразі немає заявок, доступних для глобального перегляду.")
-    elif _is_superadmin_current:
-        st.warning("Наразі немає заявок, що стосуються вашої ланки або очікують вашого рішення.")
+    if df.empty:
+        if _is_global_superadmin_view:
+            st.warning("Наразі немає заявок, доступних для глобального перегляду.")
+        elif _is_superadmin_current:
+            st.warning("Наразі немає заявок, що стосуються вашої ланки або очікують вашого рішення.")
+        else:
+            st.warning(
+                "Поки що немає заявок, доступних за вашими закріпленими ССП. "
+                "Режим «Ручне закриття заходів» доступний через перемикач вище."
+            )
+        _render_superadmin_bottom_tools()
+        return
+
+
+    if _is_superadmin_current:
+        # Для звичайного супер-адміна це локально звужений набір його маршруту.
+        # Для global_superadmin_view — повний набір заявок усіх координаторів.
+        filtered = df.copy()
     else:
-        st.warning(
-            "Поки що немає заявок, доступних за вашими закріпленими ССП. "
-            "Режим «Ручне закриття заходів» доступний через перемикач вище."
+        attention_for_quick = build_attention_summary(df)
+
+        # ──────────────────────────────────────────────
+        # ПАРАМЕТРИ ВІДБОРУ
+        # ──────────────────────────────────────────────
+
+        all_ssp_raw = sorted(
+            {idx for _, row in df.iterrows() for idx in split_ssp_values(row.get("department", ""))},
+            key=lambda x: int(x) if str(x).isdigit() else 9999,
         )
-    _render_superadmin_bottom_tools()
-    render_footer()
-    st.stop()
 
+        if user_has_all_ssp_access(current_user):
+            available_ssp_raw = all_ssp_raw
+        else:
+            allowed_ssp_indexes = get_user_allowed_ssp_indexes(current_user)
+            available_ssp_raw = [
+                index for index in all_ssp_raw if index in allowed_ssp_indexes
+            ]
 
-if _is_superadmin_current:
-    # Для звичайного супер-адміна це локально звужений набір його маршруту.
-    # Для global_superadmin_view — повний набір заявок усіх координаторів.
-    filtered = df.copy()
-else:
-    attention_for_quick = build_attention_summary(df)
-
-    # ──────────────────────────────────────────────
-    # ПАРАМЕТРИ ВІДБОРУ
-    # ──────────────────────────────────────────────
-
-    all_ssp_raw = sorted(
-        {idx for _, row in df.iterrows() for idx in split_ssp_values(row.get("department", ""))},
-        key=lambda x: int(x) if str(x).isdigit() else 9999,
-    )
-
-    if user_has_all_ssp_access(current_user):
-        available_ssp_raw = all_ssp_raw
-    else:
-        allowed_ssp_indexes = get_user_allowed_ssp_indexes(current_user)
-        available_ssp_raw = [
-            index for index in all_ssp_raw if index in allowed_ssp_indexes
+        years = sorted(df["year"].dropna().astype(str).unique().tolist())
+        quarters = sorted(df["quarter"].dropna().astype(str).unique().tolist())
+        approval_options = [
+            "Активні до розгляду",
+            "Усі",
+            *schemes.ALL_WAITING_STATUSES,
+            *schemes.ALL_RETURNED_STATUSES,
+            schemes.APPROVED_STATUS,
+        ]
+        quick_filter_options = [
+            "Усі заявки", "Тільки очікують", "Повернуті", "Із ризиками",
+            "Останні подані", "На розгляді понад 5 днів",
         ]
 
-    years = sorted(df["year"].dropna().astype(str).unique().tolist())
-    quarters = sorted(df["quarter"].dropna().astype(str).unique().tolist())
-    approval_options = [
-        "Активні до розгляду",
-        "Усі",
-        *schemes.ALL_WAITING_STATUSES,
-        *schemes.ALL_RETURNED_STATUSES,
-        schemes.APPROVED_STATUS,
-    ]
-    quick_filter_options = [
-        "Усі заявки", "Тільки очікують", "Повернуті", "Із ризиками",
-        "Останні подані", "На розгляді понад 5 днів",
-    ]
-
-    # ТЗ Заг.1: фільтри спрацьовують ТІЛЬКИ після кнопки застосування.
-    _adm_flt_defaults = {
-        "ssp": "Усі", "year": "Усі", "quarter": "Усі",
-        "approval": "Активні до розгляду", "quick": "Усі заявки", "search": "",
-    }
-    if "admin_filters_applied_v19" not in st.session_state:
-        st.session_state["admin_filters_applied_v19"] = _adm_flt_defaults.copy()
-
-    _adm_pending_keys = {
-        "ssp": "admin_filter_ssp_pending_v19",
-        "year": "admin_filter_year_pending_v19",
-        "quarter": "admin_filter_quarter_pending_v19",
-        "approval": "admin_filter_approval_pending_v19",
-        "quick": "admin_filter_quick_pending_v19",
-        "search": "admin_filter_search_pending_v19",
-    }
-    for _filter_name, _filter_key in _adm_pending_keys.items():
-        st.session_state.setdefault(
-            _filter_key,
-            st.session_state["admin_filters_applied_v19"].get(
-                _filter_name, _adm_flt_defaults[_filter_name]
-            ),
-        )
-
-    _valid_options = {
-        "ssp": ["Усі"] + available_ssp_raw,
-        "year": ["Усі"] + years,
-        "quarter": ["Усі"] + quarters,
-        "approval": approval_options,
-        "quick": quick_filter_options,
-    }
-    for _filter_name, _options in _valid_options.items():
-        _filter_key = _adm_pending_keys[_filter_name]
-        if st.session_state.get(_filter_key) not in _options:
-            st.session_state[_filter_key] = _adm_flt_defaults[_filter_name]
-
-
-    def _apply_admin_filters_v19():
-        st.session_state["admin_filters_applied_v19"] = {
-            name: st.session_state.get(key, _adm_flt_defaults[name])
-            for name, key in _adm_pending_keys.items()
+        # ТЗ Заг.1: фільтри спрацьовують ТІЛЬКИ після кнопки застосування.
+        _adm_flt_defaults = {
+            "ssp": "Усі", "year": "Усі", "quarter": "Усі",
+            "approval": "Активні до розгляду", "quick": "Усі заявки", "search": "",
         }
+        if "admin_filters_applied_v19" not in st.session_state:
+            st.session_state["admin_filters_applied_v19"] = _adm_flt_defaults.copy()
 
-
-    def _reset_admin_filters_v19():
-        st.session_state["admin_filters_applied_v19"] = _adm_flt_defaults.copy()
-        for name, key in _adm_pending_keys.items():
-            st.session_state[key] = _adm_flt_defaults[name]
-
-
-    with st.expander("Параметри відбору", expanded=False):
-        with st.form("admin_filters_form_v19"):
-            st.markdown(
-                '<span class="admin-filter-form-marker" aria-hidden="true"></span>',
-                unsafe_allow_html=True,
+        _adm_pending_keys = {
+            "ssp": "admin_filter_ssp_pending_v19",
+            "year": "admin_filter_year_pending_v19",
+            "quarter": "admin_filter_quarter_pending_v19",
+            "approval": "admin_filter_approval_pending_v19",
+            "quick": "admin_filter_quick_pending_v19",
+            "search": "admin_filter_search_pending_v19",
+        }
+        for _filter_name, _filter_key in _adm_pending_keys.items():
+            st.session_state.setdefault(
+                _filter_key,
+                st.session_state["admin_filters_applied_v19"].get(
+                    _filter_name, _adm_flt_defaults[_filter_name]
+                ),
             )
-            f1, f2, f3, f4 = st.columns(4)
-            with f1:
-                st.markdown('<div class="filter-field-label">ССП</div>', unsafe_allow_html=True)
-                st.selectbox(
-                    "Самостійний структурний підрозділ",
-                    ["Усі"] + available_ssp_raw,
-                    key=_adm_pending_keys["ssp"],
-                    label_visibility="collapsed",
-                )
-            with f2:
-                st.markdown('<div class="filter-field-label">Рік</div>', unsafe_allow_html=True)
-                st.selectbox(
-                    "Рік", ["Усі"] + years,
-                    key=_adm_pending_keys["year"], label_visibility="collapsed",
-                )
-            with f3:
-                st.markdown('<div class="filter-field-label">Квартал</div>', unsafe_allow_html=True)
-                st.selectbox(
-                    "Квартал", ["Усі"] + quarters,
-                    key=_adm_pending_keys["quarter"], label_visibility="collapsed",
-                )
-            with f4:
-                st.markdown('<div class="filter-field-label">Статус погодження</div>', unsafe_allow_html=True)
-                st.selectbox(
-                    "Статус погодження", approval_options,
-                    key=_adm_pending_keys["approval"], label_visibility="collapsed",
-                )
 
-            q1, q2 = st.columns([1, 2])
-            with q1:
-                st.markdown('<div class="filter-field-label">Швидкий фільтр</div>', unsafe_allow_html=True)
-                st.selectbox(
-                    "Швидкий фільтр", quick_filter_options,
-                    key=_adm_pending_keys["quick"], label_visibility="collapsed",
-                )
-            with q2:
+        _valid_options = {
+            "ssp": ["Усі"] + available_ssp_raw,
+            "year": ["Усі"] + years,
+            "quarter": ["Усі"] + quarters,
+            "approval": approval_options,
+            "quick": quick_filter_options,
+        }
+        for _filter_name, _options in _valid_options.items():
+            _filter_key = _adm_pending_keys[_filter_name]
+            if st.session_state.get(_filter_key) not in _options:
+                st.session_state[_filter_key] = _adm_flt_defaults[_filter_name]
+
+
+        def _apply_admin_filters_v19():
+            st.session_state["admin_filters_applied_v19"] = {
+                name: st.session_state.get(key, _adm_flt_defaults[name])
+                for name, key in _adm_pending_keys.items()
+            }
+
+
+        def _reset_admin_filters_v19():
+            st.session_state["admin_filters_applied_v19"] = _adm_flt_defaults.copy()
+            for name, key in _adm_pending_keys.items():
+                st.session_state[key] = _adm_flt_defaults[name]
+
+
+        with st.expander("Параметри відбору", expanded=False):
+            with st.form("admin_filters_form_v19"):
                 st.markdown(
-                    '<div class="filter-field-label">Пошук за ID, назвою заходу, ПІБ або ССП</div>',
+                    '<span class="admin-filter-form-marker" aria-hidden="true"></span>',
                     unsafe_allow_html=True,
                 )
-                st.text_input(
-                    "Пошук за ID, назвою заходу, ПІБ або ССП",
-                    key=_adm_pending_keys["search"],
-                    label_visibility="collapsed",
-                )
+                f1, f2, f3, f4 = st.columns(4)
+                with f1:
+                    st.markdown('<div class="filter-field-label">ССП</div>', unsafe_allow_html=True)
+                    st.selectbox(
+                        "Самостійний структурний підрозділ",
+                        ["Усі"] + available_ssp_raw,
+                        key=_adm_pending_keys["ssp"],
+                        label_visibility="collapsed",
+                    )
+                with f2:
+                    st.markdown('<div class="filter-field-label">Рік</div>', unsafe_allow_html=True)
+                    st.selectbox(
+                        "Рік", ["Усі"] + years,
+                        key=_adm_pending_keys["year"], label_visibility="collapsed",
+                    )
+                with f3:
+                    st.markdown('<div class="filter-field-label">Квартал</div>', unsafe_allow_html=True)
+                    st.selectbox(
+                        "Квартал", ["Усі"] + quarters,
+                        key=_adm_pending_keys["quarter"], label_visibility="collapsed",
+                    )
+                with f4:
+                    st.markdown('<div class="filter-field-label">Статус погодження</div>', unsafe_allow_html=True)
+                    st.selectbox(
+                        "Статус погодження", approval_options,
+                        key=_adm_pending_keys["approval"], label_visibility="collapsed",
+                    )
 
-            _bt1, _bt2 = st.columns([2, 1])
-            with _bt1:
-                st.form_submit_button(
-                    "Застосувати обрані параметри",
-                    use_container_width=True,
-                    on_click=_apply_admin_filters_v19,
-                )
-            with _bt2:
-                st.form_submit_button(
-                    "Скинути параметри",
-                    use_container_width=True,
-                    on_click=_reset_admin_filters_v19,
-                )
+                q1, q2 = st.columns([1, 2])
+                with q1:
+                    st.markdown('<div class="filter-field-label">Швидкий фільтр</div>', unsafe_allow_html=True)
+                    st.selectbox(
+                        "Швидкий фільтр", quick_filter_options,
+                        key=_adm_pending_keys["quick"], label_visibility="collapsed",
+                    )
+                with q2:
+                    st.markdown(
+                        '<div class="filter-field-label">Пошук за ID, назвою заходу, ПІБ або ССП</div>',
+                        unsafe_allow_html=True,
+                    )
+                    st.text_input(
+                        "Пошук за ID, назвою заходу, ПІБ або ССП",
+                        key=_adm_pending_keys["search"],
+                        label_visibility="collapsed",
+                    )
 
-        _adm_flt = st.session_state["admin_filters_applied_v19"]
-        selected_ssp = _adm_flt["ssp"]
-        selected_year = _adm_flt["year"]
-        selected_quarter = _adm_flt["quarter"]
-        selected_approval_status = _adm_flt["approval"]
-        quick_filter = _adm_flt["quick"]
-        search_query = _adm_flt["search"]
-        st.caption(
-            f"Застосовано: ССП — {selected_ssp} · Рік — {selected_year} · "
-            f"Квартал — {selected_quarter} · Статус — {selected_approval_status} · "
-            f"Швидкий фільтр — {quick_filter}"
-            + (f" · Пошук — «{search_query}»" if search_query else "")
+                _bt1, _bt2 = st.columns([2, 1])
+                with _bt1:
+                    st.form_submit_button(
+                        "Застосувати обрані параметри",
+                        use_container_width=True,
+                        on_click=_apply_admin_filters_v19,
+                    )
+                with _bt2:
+                    st.form_submit_button(
+                        "Скинути параметри",
+                        use_container_width=True,
+                        on_click=_reset_admin_filters_v19,
+                    )
+
+            _adm_flt = st.session_state["admin_filters_applied_v19"]
+            selected_ssp = _adm_flt["ssp"]
+            selected_year = _adm_flt["year"]
+            selected_quarter = _adm_flt["quarter"]
+            selected_approval_status = _adm_flt["approval"]
+            quick_filter = _adm_flt["quick"]
+            search_query = _adm_flt["search"]
+            st.caption(
+                f"Застосовано: ССП — {selected_ssp} · Рік — {selected_year} · "
+                f"Квартал — {selected_quarter} · Статус — {selected_approval_status} · "
+                f"Швидкий фільтр — {quick_filter}"
+                + (f" · Пошук — «{search_query}»" if search_query else "")
+            )
+
+            # ── фільтрація ──
+            filtered = df.copy()
+
+            if selected_ssp != "Усі":
+                filtered = filtered[filtered["department"].astype(str).str.contains(selected_ssp, na=False)]
+            if selected_year != "Усі":
+                filtered = filtered[filtered["year"].astype(str) == str(selected_year)]
+            if selected_quarter != "Усі":
+                filtered = filtered[filtered["quarter"].astype(str) == str(selected_quarter)]
+
+            if selected_approval_status == "Активні до розгляду":
+                _active_for_role = (
+                    [schemes.STATUS_SUPERADMIN_REVIEW]
+                    if _is_superadmin_current
+                    else [schemes.STATUS_COORDINATOR_REVIEW, schemes.STATUS_WAITING_MANAGER_SELECTION]
+                )
+                filtered = filtered[
+                    filtered["approval_status"].astype(str).isin(_active_for_role)
+                ]
+            elif selected_approval_status != "Усі":
+                filtered = filtered[filtered["approval_status"].astype(str) == str(selected_approval_status)]
+
+            if quick_filter == "Тільки очікують":
+                _waiting_for_role = (
+                    [schemes.STATUS_SUPERADMIN_REVIEW]
+                    if _is_superadmin_current
+                    else [schemes.STATUS_COORDINATOR_REVIEW, schemes.STATUS_WAITING_MANAGER_SELECTION]
+                )
+                filtered = filtered[filtered["approval_status"].isin(_waiting_for_role)]
+            elif quick_filter == "Повернуті":
+                filtered = filtered[
+                    filtered["approval_status"].isin(schemes.ALL_RETURNED_STATUSES)
+                ]
+            elif quick_filter == "Із ризиками":
+                filtered = filtered[filtered["risks"].fillna("").astype(str).str.strip() != ""]
+            elif quick_filter == "Останні подані":
+                filtered = filtered.sort_values("submitted_at", ascending=False).head(10)
+            elif quick_filter == "На розгляді понад 5 днів":
+                filtered = attention_for_quick["long_waiting"].copy()
+
+            if search_query.strip():
+                sq = search_query.strip().lower()
+                filtered = filtered[
+                    filtered["id"].astype(str).str.lower().str.contains(sq, na=False)
+                    | filtered["strat_code"].astype(str).str.lower().str.contains(sq, na=False)
+                    | filtered["responsible_person"].astype(str).str.lower().str.contains(sq, na=False)
+                    | filtered["department"].astype(str).str.lower().str.contains(sq, na=False)
+                    | filtered["progress_text"].astype(str).str.lower().str.contains(sq, na=False)
+                ]
+
+            st.caption(f"Знайдено заявок: {len(filtered)}")
+
+    if filtered.empty:
+        if _is_global_superadmin_view:
+            st.info("Наразі немає заявок, доступних для глобального перегляду.")
+        elif _is_superadmin_current:
+            st.info("Наразі немає заявок, що стосуються вашої ланки або очікують вашого рішення.")
+        else:
+            st.info("За обраними фільтрами заявок не знайдено.")
+        _render_superadmin_bottom_tools()
+        return
+
+    if not _is_superadmin_current:
+        _render_coordinator_summary(filtered)
+
+    # ──────────────────────────────────────────────
+    # ЧЕРГА НА РОЗГЛЯД
+    # ──────────────────────────────────────────────
+
+    # ТЗ-правка (09.07.2026, п.3): у черзі та в полі вибору — ЛИШЕ заявки,
+    # що очікують рішення САМЕ поточного користувача (його ланка в схемі).
+    # Заявки, що зараз на інших ланках, у черзі поточного користувача не показуються.
+    _me_role = clean(current_user.get("role"))
+
+    def _request_is_actionable_by_me(row) -> bool:
+        ap = clean(row.get("approval_status"))
+        ch = schemes.parse_chain(row.get("approval_chain"))
+        stg = schemes.parse_stage(row.get("chain_stage"))
+        if _me_role == "super_admin":
+            if ap != schemes.STATUS_SUPERADMIN_REVIEW or not ch:
+                return False
+            return _stage_matches_current_superadmin(schemes.current_stage(ch, stg), current_user)
+        if _me_role == "admin":
+            if not ch:
+                return ap == schemes.STATUS_COORDINATOR_REVIEW
+            coordinator = schemes.current_stage(ch, schemes.coordinator_stage_index(ch))
+            same_coordinator = clean((coordinator or {}).get("email")).lower() == clean(current_user.get("email")).lower()
+            if ap == schemes.STATUS_WAITING_MANAGER_SELECTION:
+                return same_coordinator
+            if ap != schemes.STATUS_COORDINATOR_REVIEW:
+                return False
+            current = schemes.current_stage(ch, stg)
+            return same_coordinator and clean((current or {}).get("role")) == ROLE_ADMIN
+        return False
+
+    queue_df = filtered[filtered.apply(_request_is_actionable_by_me, axis=1)].copy()
+    queue_df["_review_days"] = queue_df["submitted_at"].apply(_review_days)
+    queue_df = _sort_by_ssp(queue_df)
+
+    if not queue_df.empty:
+        st.markdown(
+            '<div class="myreq-section-header"><div class="myreq-section-title">'
+            '📋 Черга на розгляд</div></div>',
+            unsafe_allow_html=True,
+        )
+        _queue_headers = [
+            "ID", "На розгляді (днів)", "ССП", "Код заходу", "Звітний період",
+            "Особа, яка подала інформацію", "Дата подання",
+        ]
+        _queue_rows = []
+        for _, row in queue_df.iterrows():
+            person, _ = _initial_submitter_for_request(row)
+            _queue_rows.append([
+                _record_display_id(row),
+                row.get("_review_days") if pd.notna(row.get("_review_days")) else "—",
+                row.get("department"),
+                row.get("strat_code"),
+                _period_label(row.get("year"), row.get("quarter")),
+                person,
+                format_kyiv_datetime(row.get("submitted_at")),
+            ])
+        _render_html_table(_queue_headers, _queue_rows)
+        st.markdown(
+            '<div class="admin-section-spacer" aria-hidden="true"></div>',
+            unsafe_allow_html=True,
         )
 
-        # ── фільтрація ──
-        filtered = df.copy()
+    # ──────────────────────────────────────────────
+    # ВИБІР ЗАЯВКИ
+    # ──────────────────────────────────────────────
 
-        if selected_ssp != "Усі":
-            filtered = filtered[filtered["department"].astype(str).str.contains(selected_ssp, na=False)]
-        if selected_year != "Усі":
-            filtered = filtered[filtered["year"].astype(str) == str(selected_year)]
-        if selected_quarter != "Усі":
-            filtered = filtered[filtered["quarter"].astype(str) == str(selected_quarter)]
-
-        if selected_approval_status == "Активні до розгляду":
-            _active_for_role = (
-                [schemes.STATUS_SUPERADMIN_REVIEW]
-                if _is_superadmin_current
-                else [schemes.STATUS_COORDINATOR_REVIEW, schemes.STATUS_WAITING_MANAGER_SELECTION]
-            )
-            filtered = filtered[
-                filtered["approval_status"].astype(str).isin(_active_for_role)
-            ]
-        elif selected_approval_status != "Усі":
-            filtered = filtered[filtered["approval_status"].astype(str) == str(selected_approval_status)]
-
-        if quick_filter == "Тільки очікують":
-            _waiting_for_role = (
-                [schemes.STATUS_SUPERADMIN_REVIEW]
-                if _is_superadmin_current
-                else [schemes.STATUS_COORDINATOR_REVIEW, schemes.STATUS_WAITING_MANAGER_SELECTION]
-            )
-            filtered = filtered[filtered["approval_status"].isin(_waiting_for_role)]
-        elif quick_filter == "Повернуті":
-            filtered = filtered[
-                filtered["approval_status"].isin(schemes.ALL_RETURNED_STATUSES)
-            ]
-        elif quick_filter == "Із ризиками":
-            filtered = filtered[filtered["risks"].fillna("").astype(str).str.strip() != ""]
-        elif quick_filter == "Останні подані":
-            filtered = filtered.sort_values("submitted_at", ascending=False).head(10)
-        elif quick_filter == "На розгляді понад 5 днів":
-            filtered = attention_for_quick["long_waiting"].copy()
-
-        if search_query.strip():
-            sq = search_query.strip().lower()
-            filtered = filtered[
-                filtered["id"].astype(str).str.lower().str.contains(sq, na=False)
-                | filtered["strat_code"].astype(str).str.lower().str.contains(sq, na=False)
-                | filtered["responsible_person"].astype(str).str.lower().str.contains(sq, na=False)
-                | filtered["department"].astype(str).str.lower().str.contains(sq, na=False)
-                | filtered["progress_text"].astype(str).str.lower().str.contains(sq, na=False)
-            ]
-
-        st.caption(f"Знайдено заявок: {len(filtered)}")
-
-if filtered.empty:
-    if _is_global_superadmin_view:
-        st.info("Наразі немає заявок, доступних для глобального перегляду.")
-    elif _is_superadmin_current:
-        st.info("Наразі немає заявок, що стосуються вашої ланки або очікують вашого рішення.")
-    else:
-        st.info("За обраними фільтрами заявок не знайдено.")
-    _render_superadmin_bottom_tools()
-    render_footer()
-    st.stop()
-
-if not _is_superadmin_current:
-    _render_coordinator_summary(filtered)
-
-# ──────────────────────────────────────────────
-# ЧЕРГА НА РОЗГЛЯД
-# ──────────────────────────────────────────────
-
-# ТЗ-правка (09.07.2026, п.3): у черзі та в полі вибору — ЛИШЕ заявки,
-# що очікують рішення САМЕ поточного користувача (його ланка в схемі).
-# Заявки, що зараз на інших ланках, у черзі поточного користувача не показуються.
-_me_role = clean(current_user.get("role"))
-
-def _request_is_actionable_by_me(row) -> bool:
-    ap = clean(row.get("approval_status"))
-    ch = schemes.parse_chain(row.get("approval_chain"))
-    stg = schemes.parse_stage(row.get("chain_stage"))
-    if _me_role == "super_admin":
-        if ap != schemes.STATUS_SUPERADMIN_REVIEW or not ch:
-            return False
-        return _stage_matches_current_superadmin(schemes.current_stage(ch, stg), current_user)
-    if _me_role == "admin":
-        if not ch:
-            return ap == schemes.STATUS_COORDINATOR_REVIEW
-        coordinator = schemes.current_stage(ch, schemes.coordinator_stage_index(ch))
-        same_coordinator = clean((coordinator or {}).get("email")).lower() == clean(current_user.get("email")).lower()
-        if ap == schemes.STATUS_WAITING_MANAGER_SELECTION:
-            return same_coordinator
-        if ap != schemes.STATUS_COORDINATOR_REVIEW:
-            return False
-        current = schemes.current_stage(ch, stg)
-        return same_coordinator and clean((current or {}).get("role")) == ROLE_ADMIN
-    return False
-
-queue_df = filtered[filtered.apply(_request_is_actionable_by_me, axis=1)].copy()
-queue_df["_review_days"] = queue_df["submitted_at"].apply(_review_days)
-queue_df = _sort_by_ssp(queue_df)
-
-if not queue_df.empty:
-    st.markdown(
-        '<div class="myreq-section-header"><div class="myreq-section-title">'
-        '📋 Черга на розгляд</div></div>',
-        unsafe_allow_html=True,
+    # Вибір має реагувати одразу, тому це стилізований контейнер, а не st.form.
+    _selectable = (
+        filtered.copy()
+        if _is_global_superadmin_view
+        else (queue_df if not queue_df.empty else filtered.iloc[0:0])
     )
-    _queue_headers = [
-        "ID", "На розгляді (днів)", "ССП", "Код заходу", "Звітний період",
-        "Особа, яка подала інформацію", "Дата подання",
-    ]
-    _queue_rows = []
-    for _, row in queue_df.iterrows():
+
+    if _selectable.empty:
+        with st.container(border=True):
+            st.markdown('<div class="filter-title">Вибір заявки</div>', unsafe_allow_html=True)
+            if _is_global_superadmin_view:
+                st.info("Наразі немає заявок для перегляду.")
+            else:
+                st.info("Наразі немає заявок, що очікують саме вашого рішення.")
+        _render_superadmin_bottom_tools()
+        return
+
+    selected_option_labels = {}
+    selected_row_indexes = {}
+    for row_index, row in _selectable.iterrows():
         person, _ = _initial_submitter_for_request(row)
-        _queue_rows.append([
-            _record_display_id(row),
-            row.get("_review_days") if pd.notna(row.get("_review_days")) else "—",
-            row.get("department"),
-            row.get("strat_code"),
-            _period_label(row.get("year"), row.get("quarter")),
-            person,
-            format_kyiv_datetime(row.get("submitted_at")),
-        ])
-    _render_html_table(_queue_headers, _queue_rows)
-    st.markdown(
-        '<div class="admin-section-spacer" aria-hidden="true"></div>',
-        unsafe_allow_html=True,
-    )
+        review_days = row.get("_review_days")
+        review_days_text = str(int(review_days)) if pd.notna(review_days) else "—"
+        selection_key = _record_selection_key(row)
+        selected_option_labels[selection_key] = (
+            f"ID {_record_display_id(row)} | {review_days_text} дн. | "
+            f"ССП {clean(row.get('department'))} | {clean(row.get('strat_code'))} | "
+            f"{_period_label(row.get('year'), row.get('quarter'))} | {person} | "
+            f"{format_kyiv_datetime(row.get('submitted_at'))}"
+        )
+        selected_row_indexes[selection_key] = row_index
 
-# ──────────────────────────────────────────────
-# ВИБІР ЗАЯВКИ
-# ──────────────────────────────────────────────
-
-# Вибір має реагувати одразу, тому це стилізований контейнер, а не st.form.
-_selectable = (
-    filtered.copy()
-    if _is_global_superadmin_view
-    else (queue_df if not queue_df.empty else filtered.iloc[0:0])
-)
-
-if _selectable.empty:
     with st.container(border=True):
         st.markdown('<div class="filter-title">Вибір заявки</div>', unsafe_allow_html=True)
-        if _is_global_superadmin_view:
-            st.info("Наразі немає заявок для перегляду.")
-        else:
-            st.info("Наразі немає заявок, що очікують саме вашого рішення.")
-    _render_superadmin_bottom_tools()
-    render_footer()
-    st.stop()
+        _selection_label = (
+            "Оберіть заявку для перегляду"
+            if _is_global_superadmin_view
+            else "Оберіть заявку для перегляду та погодження"
+        )
+        st.markdown(
+            f'<div class="filter-field-label">{_selection_label}</div>',
+            unsafe_allow_html=True,
+        )
+        selected_request_key = st.selectbox(
+            _selection_label,
+            options=list(selected_option_labels),
+            format_func=lambda key: selected_option_labels[key],
+            label_visibility="collapsed",
+        )
 
-selected_option_labels = {}
-selected_row_indexes = {}
-for row_index, row in _selectable.iterrows():
-    person, _ = _initial_submitter_for_request(row)
-    review_days = row.get("_review_days")
-    review_days_text = str(int(review_days)) if pd.notna(review_days) else "—"
-    selection_key = _record_selection_key(row)
-    selected_option_labels[selection_key] = (
-        f"ID {_record_display_id(row)} | {review_days_text} дн. | "
-        f"ССП {clean(row.get('department'))} | {clean(row.get('strat_code'))} | "
-        f"{_period_label(row.get('year'), row.get('quarter'))} | {person} | "
-        f"{format_kyiv_datetime(row.get('submitted_at'))}"
-    )
-    selected_row_indexes[selection_key] = row_index
+    selected_row = _selectable.loc[selected_row_indexes[selected_request_key]]
+    selected_source = clean(selected_row.get("_record_source")) or "monitoring"
+    selected_id = int(float(
+        clean(selected_row.get("_source_id")) or clean(selected_row.get("id"))
+    ))
 
-with st.container(border=True):
-    st.markdown('<div class="filter-title">Вибір заявки</div>', unsafe_allow_html=True)
-    _selection_label = (
-        "Оберіть заявку для перегляду"
-        if _is_global_superadmin_view
-        else "Оберіть заявку для перегляду та погодження"
-    )
-    st.markdown(
-        f'<div class="filter-field-label">{_selection_label}</div>',
-        unsafe_allow_html=True,
-    )
-    selected_request_key = st.selectbox(
-        _selection_label,
-        options=list(selected_option_labels),
-        format_func=lambda key: selected_option_labels[key],
-        label_visibility="collapsed",
-    )
+    _detail_context = _render_request_detail_cards(selected_row)
 
-selected_row = _selectable.loc[selected_row_indexes[selected_request_key]]
-selected_source = clean(selected_row.get("_record_source")) or "monitoring"
-selected_id = int(float(
-    clean(selected_row.get("_source_id")) or clean(selected_row.get("id"))
-))
+    if selected_source == "closeout":
+        _render_closeout_superadmin_case(selected_row)
+        _render_superadmin_bottom_tools()
+        return
+    approval_status = _detail_context["approval_status"]
+    selected_code = _detail_context["selected_code"]
+    year_val = _detail_context["year_val"]
+    target_year_val = _detail_context["target_year_val"]
+    _strat_record = _detail_context["strat_record"]
+    _unit = _detail_context["unit"]
+    person_name = _detail_context["person_name"]
+    person_phone = _detail_context["person_phone"]
+    person_email = _detail_context["person_email"]
+    _req_chain = _detail_context["req_chain"]
+    _req_stage = _detail_context["req_stage"]
+    _req_kind = _detail_context["req_kind"]
+    _req_dept_idx = _detail_context["req_dept_idx"]
 
-_detail_context = _render_request_detail_cards(selected_row)
+    # ──────────────────────────────────────────────
+    # КОНФЛІКТ: заявка по заходу, який уже ЗАКРИТО ВРУЧНУ
+    # ──────────────────────────────────────────────
 
-if selected_source == "closeout":
-    _render_closeout_superadmin_case(selected_row)
-    _render_superadmin_bottom_tools()
-    render_footer()
-    st.stop()
-approval_status = _detail_context["approval_status"]
-selected_code = _detail_context["selected_code"]
-year_val = _detail_context["year_val"]
-target_year_val = _detail_context["target_year_val"]
-_strat_record = _detail_context["strat_record"]
-_unit = _detail_context["unit"]
-person_name = _detail_context["person_name"]
-person_phone = _detail_context["person_phone"]
-person_email = _detail_context["person_email"]
-_req_chain = _detail_context["req_chain"]
-_req_stage = _detail_context["req_stage"]
-_req_kind = _detail_context["req_kind"]
-_req_dept_idx = _detail_context["req_dept_idx"]
+    _manual_set = load_manual_closeouts()
+    _req_year = clean(selected_row.get("year", ""))
+    _req_quarter = clean(selected_row.get("quarter", ""))
+    _is_conflict = (selected_code, _req_year, _req_quarter) in _manual_set
 
-# ──────────────────────────────────────────────
-# КОНФЛІКТ: заявка по заходу, який уже ЗАКРИТО ВРУЧНУ
-# ──────────────────────────────────────────────
-
-_manual_set = load_manual_closeouts()
-_req_year = clean(selected_row.get("year", ""))
-_req_quarter = clean(selected_row.get("quarter", ""))
-_is_conflict = (selected_code, _req_year, _req_quarter) in _manual_set
-
-if _is_conflict and _req_kind != "indicator":
-    st.markdown(
-        f"""
+    if _is_conflict and _req_kind != "indicator":
+        st.markdown(
+            f"""
         <div class="card" style="border:2px solid #FF7A45;background:#FDF3D8;">
             <div class="card-title">⚠️ Увага: захід уже закрито вручну</div>
             <div class="card-subtitle">
@@ -4402,701 +4404,703 @@ if _is_conflict and _req_kind != "indicator":
             </div>
         </div>
         """,
-        unsafe_allow_html=True,
-    )
-    _cf1, _cf2 = st.columns(2)
-    with _cf1:
-        st.markdown("**Подана заявка ССП:**")
-        st.write(f"Фактичне значення: `{clean(selected_row.get('numeric_value','')) or '—'}`")
-        st.write(f"Статус виконання: `{clean(selected_row.get('status','')) or '—'}`")
-    with _cf2:
-        st.markdown("**Ручне закриття:**")
-        st.write("Статус: `Закрито вручну (= Виконано)`")
-        st.caption("Деталі підстави — у розділі «Закриття заходу вручну» нижче.")
-
-    if _is_global_superadmin_view:
-        st.info(
-            "Глобальний режим перегляду: рішення щодо цієї заявки виконують лише учасники її маршруту погодження."
+            unsafe_allow_html=True,
         )
-    else:
-        _cfb1, _cfb2 = st.columns(2)
-        with _cfb1:
-            if st.button("✅ Дані збігаються — погодити заявку", key=f"conflict_ok_{selected_id}", use_container_width=True):
-                try:
-                    _conflict_next_status, _conflict_next_stage = schemes.status_after_regulator(
-                        _req_chain, _req_stage,
-                    )
-                    approve_request_step(
-                        request_id=int(selected_id),
-                        expected_status=approval_status,
-                        expected_chain_stage=int(_req_stage),
-                        new_status=_conflict_next_status,
-                        new_chain_stage=int(_conflict_next_stage),
-                        approval_chain=(schemes.chain_to_json(_req_chain) if _req_chain else None),
-                        comment="Погоджено: дані заявки збігаються з ручним закриттям заходу.",
-                        action="Погодження заявки (збіг із ручним закриттям)",
-                        user=current_user,
-                        created_by="Координатор / погодження збігу з ручним закриттям",
-                    )
-                    st.success(
-                        "Заявку погоджено координатором; "
-                        + (
-                            "її передано раніше обраному керівнику."
-                            if _conflict_next_status == schemes.STATUS_MANAGER_REVIEW
-                            else "вона очікує вибору керівника."
-                        )
-                    )
-                    monitoring_data.invalidate_monitoring_cache()
-                    pass  # no explicit rerun: the triggering user action completes in this run
-                except TransitionRejected as exc:
-                    st.error(exc.message)
-                except Exception as exc:
-                    show_incident(exc, context="Атомарне погодження заявки при збігу з ручним закриттям")
-        with _cfb2:
-            _dispute_note = st.text_input("Опис розбіжності", key=f"dispute_note_{selected_id}",
-                                          placeholder="Наприклад: у заявці факт 40%, захід закрито як виконаний")
-            if st.button("⛔ Є розбіжність — передати Супер-адміну", key=f"conflict_bad_{selected_id}", use_container_width=True):
-                if not clean(_dispute_note):
-                    st.error("Опишіть розбіжність перед передачею супер-адміну.")
-                else:
-                    try:
-                        _co = (
-                            supabase.table("closeout_requests").select("id")
-                            .eq("strat_code", selected_code).eq("period_year", year_to_db(_req_year))
-                            .eq("approval_status", "Підтверджено").limit(1).execute()
-                        )
-                        if _co.data:
-                            supabase.table("closeout_requests").update({
-                                "dispute_request_id": int(selected_id),
-                                "dispute_note": clean(_dispute_note),
-                                "dispute_status": "На розгляді",
-                            }).eq("id", int(_co.data[0]["id"])).execute()
-                        write_log(selected_id, "Розбіжність із ручним закриттям — передано Супер-адміну",
-                                  approval_status, approval_status, clean(_dispute_note))
-                        st.warning("Розбіжність зафіксовано та передано супер-адміну.")
-                        monitoring_data.invalidate_monitoring_cache()
-                        pass  # no explicit rerun: the triggering user action completes in this run
-                    except Exception as exc:
-                        show_incident(exc, context="Фіксація розбіжності з ручним закриттям")
+        _cf1, _cf2 = st.columns(2)
+        with _cf1:
+            st.markdown("**Подана заявка ССП:**")
+            st.write(f"Фактичне значення: `{clean(selected_row.get('numeric_value','')) or '—'}`")
+            st.write(f"Статус виконання: `{clean(selected_row.get('status','')) or '—'}`")
+        with _cf2:
+            st.markdown("**Ручне закриття:**")
+            st.write("Статус: `Закрито вручну (= Виконано)`")
+            st.caption("Деталі підстави — у розділі «Закриття заходу вручну» нижче.")
 
-# ──────────────────────────────────────────────
-# РІШЕННЯ АДМІНІСТРАТОРА
-# ──────────────────────────────────────────────
-#
-# ВАЖЛИВО (виправлення бага, знайденого на тестуванні): раніше ця форма
-# показувалася координатору для БУДЬ-ЯКОЇ заявки, незалежно від того,
-# чия зараз черга в ланцюзі погодження. Через це координатор міг
-# натиснути "Погодити" за ланку, чия черга ще не настала (напр. за
-# заступника керівника ССП) — і заявка стрибала на наступний етап так,
-# ніби та ланка щойно ухвалила рішення, хоча вона його не ухвалювала.
-# Тепер дія координатора доступна ЛИШЕ тоді, коли поточна ланка
-# ланцюга (chain_stage) — дійсно "admin". В іншому разі — лише
-# інформаційний перегляд, без можливості щось змінити.
-
-_current_waiting_stage = schemes.current_stage(_req_chain, _req_stage) if _req_chain else None
-_my_email_norm = clean(current_user.get("email")).lower()
-_current_role = clean(current_user.get("role"))
-_decision_logs = load_logs(selected_id, selected_row)
-_latest_route_transition = None
-if _decision_logs is not None and not _decision_logs.empty and "new_status" in _decision_logs.columns:
-    _route_transitions = _decision_logs[
-        _decision_logs["new_status"].fillna("").astype(str).isin(schemes.ALL_APPROVAL_STATUSES)
-    ]
-    if not _route_transitions.empty:
-        _latest_route_transition = _route_transitions.iloc[-1]
-_latest_transition_by_me = bool(
-    _latest_route_transition is not None
-    and clean(_latest_route_transition.get("new_status"))
-        == schemes.STATUS_WAITING_MANAGER_SELECTION
-    and clean(_latest_route_transition.get("actor_role")) == ROLE_ADMIN
-    and clean(_latest_route_transition.get("actor_email")).lower() == _my_email_norm
-)
-_is_admin_turn = bool(
-    _current_role == ROLE_ADMIN
-    and approval_status == schemes.STATUS_COORDINATOR_REVIEW
-    and _current_waiting_stage is not None
-    and clean(_current_waiting_stage.get("role")) == ROLE_ADMIN
-    and clean(_current_waiting_stage.get("email")).lower() == _my_email_norm
-)
-_is_waiting_manager_edit = bool(
-    _current_role == ROLE_ADMIN
-    and approval_status == schemes.STATUS_WAITING_MANAGER_SELECTION
-    and _req_chain
-    and clean(_req_chain[schemes.coordinator_stage_index(_req_chain)].get("email")).lower()
-        == _my_email_norm
-    and _latest_transition_by_me
-)
-_is_super_turn = bool(
-    _current_role == ROLE_SUPER_ADMIN
-    and not _is_global_superadmin_view
-    and approval_status == schemes.STATUS_SUPERADMIN_REVIEW
-    and _current_waiting_stage is not None
-    and _stage_matches_current_superadmin(_current_waiting_stage, current_user)
-)
-
-
-def _route_person(route: dict | None) -> dict | None:
-    """Перетворює наявний маршрут супер-адміна на конкретного користувача."""
-    route = route or {}
-    email = clean(route.get("email")).lower()
-    name = clean(route.get("name"))
-    if email:
-        return {"email": email, "name": name or email}
-    name_tokens = {token for token in re.findall(r"[a-zа-яіїєґ]+", name.casefold()) if len(token) > 2}
-    for candidate in schemes.stage_candidates(ROLE_SUPER_ADMIN, str(_req_dept_idx)):
-        candidate_name = clean(candidate.get("name")).casefold()
-        if name_tokens and any(token in candidate_name for token in name_tokens):
-            return candidate
-    return None
-
-
-def _render_regulator_edit_fields(prefix: str) -> dict:
-    status_options = list(SUBMISSION_STATUS_OPTIONS)
-    current_status = clean(selected_row.get("status"))
-    status_index = status_options.index(current_status) if current_status in status_options else 0
-    return {
-        "status": st.selectbox(
-            "Статус виконання",
-            status_options,
-            index=status_index,
-            key=f"{prefix}_status_{selected_id}",
-        ),
-        "numeric_value": st.text_input(
-            "Фактичне значення",
-            value=_fact_for_request(selected_row).replace("—", ""),
-            key=f"{prefix}_value_{selected_id}",
-        ),
-        "progress_text": st.text_area(
-            "Опис прогресу",
-            value=clean(selected_row.get("progress_text")),
-            height=120,
-            key=f"{prefix}_progress_{selected_id}",
-        ),
-        "risks": st.text_area(
-            "Ризики / проблеми / відхилення",
-            value=clean(selected_row.get("risks")),
-            height=100,
-            key=f"{prefix}_risks_{selected_id}",
-        ),
-        "npa_link": st.text_area(
-            "Посилання на НПА",
-            value=clean(selected_row.get("npa_link")),
-            height=80,
-            key=f"{prefix}_npa_{selected_id}",
-        ),
-    }
-
-
-def _regulator_edit_errors(values: dict) -> list[str]:
-    errors = []
-    if not clean(values.get("numeric_value")):
-        errors.append("Заповніть фактичне значення.")
-    if not clean(values.get("progress_text")):
-        errors.append("Заповніть опис прогресу.")
-    try:
-        edit_year = int(float(clean(selected_row.get("year"))))
-    except (TypeError, ValueError):
-        edit_year = None
-    future_targets = (
-        [_strat_record.get(f"target_{year}", "") for year in range(edit_year + 1, 2035)]
-        if edit_year is not None else []
-    )
-    if clean(values.get("numeric_value")):
-        errors.extend(validation_errors_for_record(
-            object_kind=selected_row.get("object_kind") or "measure",
-            status=values.get("status"),
-            value=values.get("numeric_value"),
-            target=target_year_val,
-            unit=_unit,
-            code=selected_code,
-            future_targets=future_targets,
-        ))
-    return list(dict.fromkeys(error for error in errors if error))
-
-
-def _edit_payload(values: dict, comment: str, actor_label: str) -> dict:
-    return prepare_monitoring_payload({
-        **values,
-        "admin_comment": clean(comment),
-        "submitted_at": datetime.now(timezone.utc).isoformat(),
-        "log_comment": (
-            f"{actor_label} відредагував дані; редагування прирівняно до погодження."
-        ),
-    })
-
-
-def _notify_next_status(status: str, stage_index: int, chain: list[dict], actor_label: str) -> None:
-    if status == schemes.STATUS_WAITING_MANAGER_SELECTION:
-        notify_events.notify_manager_selection_required(
-            clean(selected_row.get("email", "")),
-            clean(selected_row.get("responsible_person", "")),
-            selected_code,
-            _req_year,
-            _req_quarter,
-            by_label=actor_label,
-            kind=_req_kind or "measure",
-        )
-        return
-    next_stage = schemes.current_stage(chain, stage_index)
-    if next_stage:
-        notify_events.notify_stage_assigned(
-            next_stage.get("email", ""),
-            next_stage.get("name", ""),
-            next_stage.get("label", ""),
-            selected_code,
-            _req_year,
-            _req_quarter,
-            submitter=clean(selected_row.get("responsible_person", "")),
-            kind=_req_kind or "measure",
-        )
-
-
-def _finish_notice(text: str) -> None:
-    st.session_state["adm_last_decision_notice"] = (
-        f"{text} Якщо в черзі є ще заявки — систему щойно переключило "
-        "на наступну заявку. Перегляньте її дані з початку."
-    )
-    monitoring_data.invalidate_monitoring_cache()
-    pass  # no explicit rerun: the triggering user action completes in this run
-
-
-# Координатор може швидко виправити власну щойно погоджену заявку,
-# доки подавач не додав керівницьку ланку.
-if _is_waiting_manager_edit and not schemes.is_final_locked(selected_row):
-    st.markdown(
-        '<div class="card decision-card">'
-        '<div class="card-title">Редагування координатором</div>'
-        '<div class="card-subtitle">Заявка вже погоджена координатором, але ще не направлена керівнику. '
-        'Після редагування вона лишиться у стані «Очікує вибору керівника».</div>',
-        unsafe_allow_html=True,
-    )
-    _waiting_edit_values = _render_regulator_edit_fields("waiting_manager_edit")
-    _waiting_edit_comment = st.text_area(
-        "Коментар (необов’язково)",
-        height=90,
-        key=f"waiting_manager_edit_comment_{selected_id}",
-    )
-    if st.button(
-        "Зберегти зміни",
-        use_container_width=True,
-        key=f"waiting_manager_edit_apply_{selected_id}",
-    ):
-        _waiting_errors = _regulator_edit_errors(_waiting_edit_values)
-        if _waiting_errors:
-            for error in _waiting_errors:
-                st.error(error)
-        else:
-            try:
-                coordinator_index = schemes.coordinator_stage_index(_req_chain)
-                resubmit_request(
-                    request_id=int(selected_id),
-                    expected_updated_at=clean(selected_row.get("updated_at")),
-                    expected_status=approval_status,
-                    expected_chain_stage=int(_req_stage),
-                    target_chain_stage=int(coordinator_index),
-                    payload=_edit_payload(_waiting_edit_values, _waiting_edit_comment, "Координатор"),
-                    mode="stage_edit",
-                    action="Редагування координатором до вибору керівника",
-                    user=current_user,
-                    created_by_before="Координатор / до редагування",
-                    created_by_after="Координатор / відредаговані дані",
-                )
-                next_status, next_stage = schemes.status_after_regulator(
-                    _req_chain, coordinator_index,
-                )
-                approve_request_step(
-                    request_id=int(selected_id),
-                    expected_status=schemes.STATUS_COORDINATOR_REVIEW,
-                    expected_chain_stage=int(coordinator_index),
-                    new_status=next_status,
-                    new_chain_stage=int(next_stage),
-                    approval_chain=None,
-                    comment=clean(_waiting_edit_comment),
-                    action="Підтвердження координатором після швидкого редагування",
-                    user=current_user,
-                    created_by="Координатор / підтвердження редагування",
-                )
-                _finish_notice("✅ Дані відредаговано. Заявка й надалі очікує вибору керівника.")
-            except TransitionRejected as exc:
-                st.error(exc.message)
-            except Exception as exc:
-                show_incident(exc, context="Швидке редагування координатором")
-    st.markdown('</div>', unsafe_allow_html=True)
-
-
-if _is_admin_turn and not schemes.is_final_locked(selected_row):
-    st.markdown(
-        '<div class="card decision-card"><div class="card-title">Рішення адміністратора</div>'
-        '<div class="decision-guidance">'
-        '<p>Погодження або редагування продовжує фактичний маршрут: до вже обраного керівника '
-        'або до вибору керівника під час першого проходу.</p>'
-        '<p>Супер-адміна можна додати після координатора як додаткову регулюючу ланку.</p>'
-        '<p>Повернення подавачу потребує обов’язкового коментаря.</p></div>',
-        unsafe_allow_html=True,
-    )
-    _admin_decision = st.radio(
-        "Оберіть рішення",
-        ["Погодити", "Відредагувати дані", "Додати супер-адміна після себе", "Повернути на доопрацювання"],
-        horizontal=True,
-        key=f"decision_radio_{selected_id}",
-    )
-    _admin_edit_values = (
-        _render_regulator_edit_fields("admin_edit")
-        if _admin_decision == "Відредагувати дані" else None
-    )
-    _assigned_route = (assigned_superadmins_for_admin(current_user) or [None])[0]
-    _assigned_person = _route_person(_assigned_route)
-    if _admin_decision == "Додати супер-адміна після себе":
-        if _assigned_person:
-            st.caption(
-                f"Буде додано: {clean(_assigned_person.get('name'))} "
-                f"({clean(_assigned_person.get('email'))})."
+        if _is_global_superadmin_view:
+            st.info(
+                "Глобальний режим перегляду: рішення щодо цієї заявки виконують лише учасники її маршруту погодження."
             )
         else:
-            st.error("У наявній маршрутизації не знайдено супер-адміна з активним email.")
-    _admin_comment = st.text_area(
-        "Коментар адміністратора",
-        height=110,
-        placeholder=(
-            "Обов’язково опишіть, що саме потрібно доопрацювати."
-            if _admin_decision == "Повернути на доопрацювання"
-            else "Коментар необов’язковий."
-        ),
-        key=f"admin_comment_form_{selected_id}",
-    )
-    if st.button("Застосувати рішення", use_container_width=True, key=f"admin_apply_decision_{selected_id}"):
-        errors = []
-        if _admin_decision == "Повернути на доопрацювання" and not clean(_admin_comment):
-            errors.append("Для повернення на доопрацювання обов’язково вкажіть коментар.")
-        if _admin_decision == "Відредагувати дані":
-            errors.extend(_regulator_edit_errors(_admin_edit_values))
-        if _admin_decision == "Додати супер-адміна після себе" and not _assigned_person:
-            errors.append("Неможливо визначити супер-адміна з активним email.")
-        if errors:
-            for error in dict.fromkeys(errors):
-                st.error(error)
-        else:
-            try:
-                if _admin_decision == "Повернути на доопрацювання":
-                    atomic_return_request(
-                        request_id=int(selected_id),
-                        expected_status=approval_status,
-                        expected_chain_stage=int(_req_stage),
-                        new_status=schemes.STATUS_RETURNED_BY_COORDINATOR,
-                        new_chain_stage=0,
-                        comment=clean(_admin_comment),
-                        action="Повернення координатором на доопрацювання",
-                        user=current_user,
-                        created_by="Координатор / повернення",
-                    )
+            _cfb1, _cfb2 = st.columns(2)
+            with _cfb1:
+                if st.button("✅ Дані збігаються — погодити заявку", key=f"conflict_ok_{selected_id}", use_container_width=True):
                     try:
-                        notify_events.notify_returned(
-                            clean(selected_row.get("email", "")),
-                            clean(selected_row.get("responsible_person", "")),
-                            selected_code, _req_year, _req_quarter,
-                            by_label="Координатор", comment=clean(_admin_comment),
-                            kind=_req_kind or "measure",
+                        _conflict_next_status, _conflict_next_stage = schemes.status_after_regulator(
+                            _req_chain, _req_stage,
                         )
-                    except Exception as notify_exc:
-                        show_warning("Заявку повернуто, але email не відправлено.", notify_exc, "Email повернення")
-                    _finish_notice("↩ Заявку повернуто подавачу на доопрацювання.")
-                elif _admin_decision == "Додати супер-адміна після себе":
-                    new_chain, super_index = schemes.insert_superadmin_after(
-                        _req_chain, _req_stage, _assigned_person,
-                    )
-                    if new_chain is None:
-                        st.error("Не вдалося додати супер-адміна до маршруту.")
-                    else:
                         approve_request_step(
                             request_id=int(selected_id),
                             expected_status=approval_status,
                             expected_chain_stage=int(_req_stage),
-                            new_status=schemes.STATUS_SUPERADMIN_REVIEW,
-                            new_chain_stage=int(super_index),
-                            approval_chain=schemes.chain_to_json(new_chain),
-                            comment=clean(_admin_comment),
-                            action=f"Додано супер-адміна після координатора: {_assigned_person['name']}",
+                            new_status=_conflict_next_status,
+                            new_chain_stage=int(_conflict_next_stage),
+                            approval_chain=(schemes.chain_to_json(_req_chain) if _req_chain else None),
+                            comment="Погоджено: дані заявки збігаються з ручним закриттям заходу.",
+                            action="Погодження заявки (збіг із ручним закриттям)",
                             user=current_user,
-                            created_by="Координатор / додавання супер-адміна",
+                            created_by="Координатор / погодження збігу з ручним закриттям",
                         )
-                        try:
-                            notify_events.notify_included_in_chain(
-                                _assigned_person.get("email", ""), _assigned_person.get("name", ""),
-                                schemes.STAGE_LABELS[ROLE_SUPER_ADMIN], "Координатор",
-                                selected_code, _req_year, _req_quarter, kind=_req_kind or "measure",
+                        st.success(
+                            "Заявку погоджено координатором; "
+                            + (
+                                "її передано раніше обраному керівнику."
+                                if _conflict_next_status == schemes.STATUS_MANAGER_REVIEW
+                                else "вона очікує вибору керівника."
                             )
-                            _notify_next_status(schemes.STATUS_SUPERADMIN_REVIEW, super_index, new_chain, "Координатор")
-                        except Exception as notify_exc:
-                            show_warning("Супер-адміна додано, але email не відправлено.", notify_exc, "Email супер-адміну")
-                        _finish_notice("✅ Заявку передано супер-адміну.")
-                else:
-                    if _admin_decision == "Відредагувати дані":
-                        resubmit_request(
-                            request_id=int(selected_id),
-                            expected_updated_at=clean(selected_row.get("updated_at")),
-                            expected_status=approval_status,
-                            expected_chain_stage=int(_req_stage),
-                            target_chain_stage=int(_req_stage),
-                            payload=_edit_payload(_admin_edit_values, _admin_comment, "Координатор"),
-                            mode="stage_edit",
-                            action="Редагування координатором (прирівняно до погодження)",
-                            user=current_user,
-                            created_by_before="Координатор / до редагування",
-                            created_by_after="Координатор / відредаговані дані",
                         )
-                    next_status, next_stage = schemes.status_after_regulator(_req_chain, _req_stage)
-                    approve_request_step(
-                        request_id=int(selected_id),
-                        expected_status=schemes.STATUS_COORDINATOR_REVIEW,
-                        expected_chain_stage=int(_req_stage),
-                        new_status=next_status,
-                        new_chain_stage=int(next_stage),
-                        approval_chain=None,
-                        comment=clean(_admin_comment),
-                        action=(
-                            "Погодження координатором після редагування"
-                            if _admin_decision == "Відредагувати дані"
-                            else "Погодження координатором"
-                        ),
-                        user=current_user,
-                        created_by="Координатор / погодження",
-                    )
-                    try:
-                        _notify_next_status(next_status, next_stage, _req_chain, "Координатор")
-                    except Exception as notify_exc:
-                        show_warning("Рішення збережено, але email не відправлено.", notify_exc, "Email після координатора")
-                    if next_status == schemes.STATUS_MANAGER_REVIEW:
-                        _finish_notice("✅ Заявку передано раніше обраному керівнику.")
+                        monitoring_data.invalidate_monitoring_cache()
+                        pass  # no explicit rerun: the triggering user action completes in this run
+                    except TransitionRejected as exc:
+                        st.error(exc.message)
+                    except Exception as exc:
+                        show_incident(exc, context="Атомарне погодження заявки при збігу з ручним закриттям")
+            with _cfb2:
+                _dispute_note = st.text_input("Опис розбіжності", key=f"dispute_note_{selected_id}",
+                                              placeholder="Наприклад: у заявці факт 40%, захід закрито як виконаний")
+                if st.button("⛔ Є розбіжність — передати Супер-адміну", key=f"conflict_bad_{selected_id}", use_container_width=True):
+                    if not clean(_dispute_note):
+                        st.error("Опишіть розбіжність перед передачею супер-адміну.")
                     else:
-                        _finish_notice("✅ Заявка погоджена координатором і очікує вибору керівника.")
-            except TransitionRejected as exc:
-                st.error(exc.message)
-            except Exception as exc:
-                show_incident(exc, context="Атомарне рішення координатора")
-    st.markdown('</div>', unsafe_allow_html=True)
+                        try:
+                            _co = (
+                                supabase.table("closeout_requests").select("id")
+                                .eq("strat_code", selected_code).eq("period_year", year_to_db(_req_year))
+                                .eq("approval_status", "Підтверджено").limit(1).execute()
+                            )
+                            if _co.data:
+                                supabase.table("closeout_requests").update({
+                                    "dispute_request_id": int(selected_id),
+                                    "dispute_note": clean(_dispute_note),
+                                    "dispute_status": "На розгляді",
+                                }).eq("id", int(_co.data[0]["id"])).execute()
+                            write_log(selected_id, "Розбіжність із ручним закриттям — передано Супер-адміну",
+                                      approval_status, approval_status, clean(_dispute_note))
+                            st.warning("Розбіжність зафіксовано та передано супер-адміну.")
+                            monitoring_data.invalidate_monitoring_cache()
+                            pass  # no explicit rerun: the triggering user action completes in this run
+                        except Exception as exc:
+                            show_incident(exc, context="Фіксація розбіжності з ручним закриттям")
+
+    # ──────────────────────────────────────────────
+    # РІШЕННЯ АДМІНІСТРАТОРА
+    # ──────────────────────────────────────────────
+    #
+    # ВАЖЛИВО (виправлення бага, знайденого на тестуванні): раніше ця форма
+    # показувалася координатору для БУДЬ-ЯКОЇ заявки, незалежно від того,
+    # чия зараз черга в ланцюзі погодження. Через це координатор міг
+    # натиснути "Погодити" за ланку, чия черга ще не настала (напр. за
+    # заступника керівника ССП) — і заявка стрибала на наступний етап так,
+    # ніби та ланка щойно ухвалила рішення, хоча вона його не ухвалювала.
+    # Тепер дія координатора доступна ЛИШЕ тоді, коли поточна ланка
+    # ланцюга (chain_stage) — дійсно "admin". В іншому разі — лише
+    # інформаційний перегляд, без можливості щось змінити.
+
+    _current_waiting_stage = schemes.current_stage(_req_chain, _req_stage) if _req_chain else None
+    _my_email_norm = clean(current_user.get("email")).lower()
+    _current_role = clean(current_user.get("role"))
+    _decision_logs = load_logs(selected_id, selected_row)
+    _latest_route_transition = None
+    if _decision_logs is not None and not _decision_logs.empty and "new_status" in _decision_logs.columns:
+        _route_transitions = _decision_logs[
+            _decision_logs["new_status"].fillna("").astype(str).isin(schemes.ALL_APPROVAL_STATUSES)
+        ]
+        if not _route_transitions.empty:
+            _latest_route_transition = _route_transitions.iloc[-1]
+    _latest_transition_by_me = bool(
+        _latest_route_transition is not None
+        and clean(_latest_route_transition.get("new_status"))
+            == schemes.STATUS_WAITING_MANAGER_SELECTION
+        and clean(_latest_route_transition.get("actor_role")) == ROLE_ADMIN
+        and clean(_latest_route_transition.get("actor_email")).lower() == _my_email_norm
+    )
+    _is_admin_turn = bool(
+        _current_role == ROLE_ADMIN
+        and approval_status == schemes.STATUS_COORDINATOR_REVIEW
+        and _current_waiting_stage is not None
+        and clean(_current_waiting_stage.get("role")) == ROLE_ADMIN
+        and clean(_current_waiting_stage.get("email")).lower() == _my_email_norm
+    )
+    _is_waiting_manager_edit = bool(
+        _current_role == ROLE_ADMIN
+        and approval_status == schemes.STATUS_WAITING_MANAGER_SELECTION
+        and _req_chain
+        and clean(_req_chain[schemes.coordinator_stage_index(_req_chain)].get("email")).lower()
+            == _my_email_norm
+        and _latest_transition_by_me
+    )
+    _is_super_turn = bool(
+        _current_role == ROLE_SUPER_ADMIN
+        and not _is_global_superadmin_view
+        and approval_status == schemes.STATUS_SUPERADMIN_REVIEW
+        and _current_waiting_stage is not None
+        and _stage_matches_current_superadmin(_current_waiting_stage, current_user)
+    )
 
 
-if _is_super_turn and not schemes.is_final_locked(selected_row):
-    st.markdown(
-        '<div class="card"><div class="card-title">Рішення супер-адміна</div>'
-        '<div class="card-subtitle">Доступні ті самі дії, що й координатору. '
-        'Після завершення заявка переходить до вже обраного керівника або до вибору керівника.</div>',
-        unsafe_allow_html=True,
-    )
-    _senior_route = senior_superadmin_for(_my_email_norm)
-    _senior_person = _route_person(_senior_route)
-    _super_options = ["Погодити", "Відредагувати дані"]
-    if _senior_person and clean(_senior_person.get("email")).lower() != _my_email_norm:
-        _super_options.append("Додати вищого супер-адміна після себе")
-    _super_options.append("Повернути на доопрацювання")
-    _super_decision = st.radio(
-        "Оберіть рішення супер-адміна",
-        _super_options,
-        horizontal=True,
-        key=f"sa_decision_{selected_id}",
-    )
-    _super_edit_values = (
-        _render_regulator_edit_fields("super_edit")
-        if _super_decision == "Відредагувати дані" else None
-    )
-    if _super_decision == "Додати вищого супер-адміна після себе":
-        st.caption(f"Буде додано: {_senior_person['name']} ({_senior_person['email']}).")
-    _super_comment = st.text_area(
-        "Коментар супер-адміна",
-        height=100,
-        placeholder=(
-            "Обов’язково опишіть, що саме потрібно доопрацювати."
-            if _super_decision == "Повернути на доопрацювання"
-            else "Коментар необов’язковий."
-        ),
-        key=f"sa_comment_{selected_id}",
-    )
-    if st.button(
-        "Підтвердити рішення супер-адміна",
-        type="primary",
-        use_container_width=True,
-        key=f"sa_confirm_{selected_id}",
-    ):
+    def _route_person(route: dict | None) -> dict | None:
+        """Перетворює наявний маршрут супер-адміна на конкретного користувача."""
+        route = route or {}
+        email = clean(route.get("email")).lower()
+        name = clean(route.get("name"))
+        if email:
+            return {"email": email, "name": name or email}
+        name_tokens = {token for token in re.findall(r"[a-zа-яіїєґ]+", name.casefold()) if len(token) > 2}
+        for candidate in schemes.stage_candidates(ROLE_SUPER_ADMIN, str(_req_dept_idx)):
+            candidate_name = clean(candidate.get("name")).casefold()
+            if name_tokens and any(token in candidate_name for token in name_tokens):
+                return candidate
+        return None
+
+
+    def _render_regulator_edit_fields(prefix: str) -> dict:
+        status_options = list(SUBMISSION_STATUS_OPTIONS)
+        current_status = clean(selected_row.get("status"))
+        status_index = status_options.index(current_status) if current_status in status_options else 0
+        return {
+            "status": st.selectbox(
+                "Статус виконання",
+                status_options,
+                index=status_index,
+                key=f"{prefix}_status_{selected_id}",
+            ),
+            "numeric_value": st.text_input(
+                "Фактичне значення",
+                value=_fact_for_request(selected_row).replace("—", ""),
+                key=f"{prefix}_value_{selected_id}",
+            ),
+            "progress_text": st.text_area(
+                "Опис прогресу",
+                value=clean(selected_row.get("progress_text")),
+                height=120,
+                key=f"{prefix}_progress_{selected_id}",
+            ),
+            "risks": st.text_area(
+                "Ризики / проблеми / відхилення",
+                value=clean(selected_row.get("risks")),
+                height=100,
+                key=f"{prefix}_risks_{selected_id}",
+            ),
+            "npa_link": st.text_area(
+                "Посилання на НПА",
+                value=clean(selected_row.get("npa_link")),
+                height=80,
+                key=f"{prefix}_npa_{selected_id}",
+            ),
+        }
+
+
+    def _regulator_edit_errors(values: dict) -> list[str]:
         errors = []
-        if _super_decision == "Повернути на доопрацювання" and not clean(_super_comment):
-            errors.append("Для повернення обов’язково вкажіть коментар.")
-        if _super_decision == "Відредагувати дані":
-            errors.extend(_regulator_edit_errors(_super_edit_values))
-        if errors:
-            for error in dict.fromkeys(errors):
-                st.error(error)
-        else:
-            try:
-                if _super_decision == "Повернути на доопрацювання":
-                    atomic_return_request(
-                        request_id=int(selected_id),
-                        expected_status=approval_status,
-                        expected_chain_stage=int(_req_stage),
-                        new_status=schemes.STATUS_RETURNED_BY_SUPERADMIN,
-                        new_chain_stage=0,
-                        comment=clean(_super_comment),
-                        action="Повернення супер-адміном подавачу на доопрацювання",
-                        user=current_user,
-                        created_by="Супер-адмін / повернення",
-                    )
-                    try:
-                        notify_events.notify_returned(
-                            clean(selected_row.get("email", "")),
-                            clean(selected_row.get("responsible_person", "")),
-                            selected_code, _req_year, _req_quarter,
-                            by_label="Супер-адмін", comment=clean(_super_comment),
-                            kind=_req_kind or "measure",
-                        )
-                    except Exception as notify_exc:
-                        show_warning("Заявку повернуто, але email не відправлено.", notify_exc, "Email повернення супер-адміном")
-                    _finish_notice("↩ Заявку повернуто подавачу на доопрацювання.")
-                elif _super_decision == "Додати вищого супер-адміна після себе":
-                    new_chain, senior_index = schemes.insert_superadmin_after(
-                        _req_chain, _req_stage, _senior_person,
-                    )
-                    if new_chain is None:
-                        st.error("Не вдалося додати вищого супер-адміна до маршруту.")
-                    else:
-                        approve_request_step(
-                            request_id=int(selected_id),
-                            expected_status=approval_status,
-                            expected_chain_stage=int(_req_stage),
-                            new_status=schemes.STATUS_SUPERADMIN_REVIEW,
-                            new_chain_stage=int(senior_index),
-                            approval_chain=schemes.chain_to_json(new_chain),
-                            comment=clean(_super_comment),
-                            action=f"Ескалація вищому супер-адміну: {_senior_person['name']}",
-                            user=current_user,
-                            created_by="Супер-адмін / ескалація",
-                        )
-                        try:
-                            notify_events.notify_included_in_chain(
-                                _senior_person.get("email", ""), _senior_person.get("name", ""),
-                                schemes.STAGE_LABELS[ROLE_SUPER_ADMIN], "Супер-адмін",
-                                selected_code, _req_year, _req_quarter, kind=_req_kind or "measure",
-                            )
-                            _notify_next_status(schemes.STATUS_SUPERADMIN_REVIEW, senior_index, new_chain, "Супер-адмін")
-                        except Exception as notify_exc:
-                            show_warning("Вищого супер-адміна додано, але email не відправлено.", notify_exc, "Email ескалації")
-                        _finish_notice("✅ Заявку передано вищому супер-адміну.")
-                else:
-                    if _super_decision == "Відредагувати дані":
-                        resubmit_request(
-                            request_id=int(selected_id),
-                            expected_updated_at=clean(selected_row.get("updated_at")),
-                            expected_status=approval_status,
-                            expected_chain_stage=int(_req_stage),
-                            target_chain_stage=int(_req_stage),
-                            payload=_edit_payload(_super_edit_values, _super_comment, "Супер-адмін"),
-                            mode="stage_edit",
-                            action="Редагування супер-адміном (прирівняно до погодження)",
-                            user=current_user,
-                            created_by_before="Супер-адмін / до редагування",
-                            created_by_after="Супер-адмін / відредаговані дані",
-                        )
-                    next_status, next_stage = schemes.status_after_regulator(_req_chain, _req_stage)
-                    approve_request_step(
-                        request_id=int(selected_id),
-                        expected_status=schemes.STATUS_SUPERADMIN_REVIEW,
-                        expected_chain_stage=int(_req_stage),
-                        new_status=next_status,
-                        new_chain_stage=int(next_stage),
-                        approval_chain=None,
-                        comment=clean(_super_comment),
-                        action=(
-                            "Погодження супер-адміном після редагування"
-                            if _super_decision == "Відредагувати дані"
-                            else "Погодження супер-адміном"
-                        ),
-                        user=current_user,
-                        created_by="Супер-адмін / погодження",
-                    )
-                    try:
-                        _notify_next_status(next_status, next_stage, _req_chain, "Супер-адмін")
-                    except Exception as notify_exc:
-                        show_warning("Рішення збережено, але email не відправлено.", notify_exc, "Email після супер-адміна")
-                    if next_status == schemes.STATUS_MANAGER_REVIEW:
-                        _finish_notice("✅ Заявку передано раніше обраному керівнику.")
-                    else:
-                        _finish_notice("✅ Заявка очікує вибору керівника.")
-            except TransitionRejected as exc:
-                st.error(exc.message)
-            except Exception as exc:
-                show_incident(exc, context="Атомарне рішення супер-адміна")
-    st.markdown('</div>', unsafe_allow_html=True)
+        if not clean(values.get("numeric_value")):
+            errors.append("Заповніть фактичне значення.")
+        if not clean(values.get("progress_text")):
+            errors.append("Заповніть опис прогресу.")
+        try:
+            edit_year = int(float(clean(selected_row.get("year"))))
+        except (TypeError, ValueError):
+            edit_year = None
+        future_targets = (
+            [_strat_record.get(f"target_{year}", "") for year in range(edit_year + 1, 2035)]
+            if edit_year is not None else []
+        )
+        if clean(values.get("numeric_value")):
+            errors.extend(validation_errors_for_record(
+                object_kind=selected_row.get("object_kind") or "measure",
+                status=values.get("status"),
+                value=values.get("numeric_value"),
+                target=target_year_val,
+                unit=_unit,
+                code=selected_code,
+                future_targets=future_targets,
+            ))
+        return list(dict.fromkeys(error for error in errors if error))
 
 
-if st.session_state.get("adm_last_decision_notice"):
-    st.success(st.session_state["adm_last_decision_notice"])
-    if st.button("Зрозуміло, приховати це повідомлення", key="adm_dismiss_decision_notice"):
-        st.session_state.pop("adm_last_decision_notice", None)
+    def _edit_payload(values: dict, comment: str, actor_label: str) -> dict:
+        return prepare_monitoring_payload({
+            **values,
+            "admin_comment": clean(comment),
+            "submitted_at": datetime.now(timezone.utc).isoformat(),
+            "log_comment": (
+                f"{actor_label} відредагував дані; редагування прирівняно до погодження."
+            ),
+        })
+
+
+    def _notify_next_status(status: str, stage_index: int, chain: list[dict], actor_label: str) -> None:
+        if status == schemes.STATUS_WAITING_MANAGER_SELECTION:
+            notify_events.notify_manager_selection_required(
+                clean(selected_row.get("email", "")),
+                clean(selected_row.get("responsible_person", "")),
+                selected_code,
+                _req_year,
+                _req_quarter,
+                by_label=actor_label,
+                kind=_req_kind or "measure",
+            )
+            return
+        next_stage = schemes.current_stage(chain, stage_index)
+        if next_stage:
+            notify_events.notify_stage_assigned(
+                next_stage.get("email", ""),
+                next_stage.get("name", ""),
+                next_stage.get("label", ""),
+                selected_code,
+                _req_year,
+                _req_quarter,
+                submitter=clean(selected_row.get("responsible_person", "")),
+                kind=_req_kind or "measure",
+            )
+
+
+    def _finish_notice(text: str) -> None:
+        st.session_state["adm_last_decision_notice"] = (
+            f"{text} Якщо в черзі є ще заявки — систему щойно переключило "
+            "на наступну заявку. Перегляньте її дані з початку."
+        )
+        monitoring_data.invalidate_monitoring_cache()
         pass  # no explicit rerun: the triggering user action completes in this run
 
 
-
-logs_df = _decision_logs
-
-if logs_df.empty:
-    st.info("Історії змін для цієї заявки поки що немає.")
-else:
-    # Хронологічний таймлайн завжди видно без додаткового розкривання.
-    render_request_timeline(
-        logs_df,
-        title="Історія змін заявки",
-        with_table_expander=False,
-    )
-
-    show_logs = logs_df.copy()
-    # Історію розширено фактичним значенням та описом прогресу з версій
-    # заявки на момент кожної події, а за їх відсутності — поточними даними.
-    try:
-        _vers = load_versions(selected_id)
-    except Exception as exc:
-        show_warning(
-            "Історію версій завантажено не повністю.",
-            exc,
-            "Завантаження версій у повній історії заявки",
+    # Координатор може швидко виправити власну щойно погоджену заявку,
+    # доки подавач не додав керівницьку ланку.
+    if _is_waiting_manager_edit and not schemes.is_final_locked(selected_row):
+        st.markdown(
+            '<div class="card decision-card">'
+            '<div class="card-title">Редагування координатором</div>'
+            '<div class="card-subtitle">Заявка вже погоджена координатором, але ще не направлена керівнику. '
+            'Після редагування вона лишиться у стані «Очікує вибору керівника».</div>',
+            unsafe_allow_html=True,
         )
-        _vers = pd.DataFrame()
-    _log_ts = pd.to_datetime(show_logs.get("changed_at"), errors="coerce", utc=True)
-    _facts, _progress = [], []
-    if _vers is not None and not _vers.empty and "created_at" in _vers.columns:
-        _vers = _vers.copy()
-        _vers["_ts"] = pd.to_datetime(_vers["created_at"], errors="coerce", utc=True)
-        _vers = _vers.sort_values("_ts")
-        for t in _log_ts:
-            _snap = _vers[_vers["_ts"] <= t] if pd.notna(t) else _vers.iloc[0:0]
-            _row = _snap.iloc[-1] if not _snap.empty else None
-            _facts.append(
-                clean(_row.get("numeric_value", ""))
-                if _row is not None
-                else clean(selected_row.get("numeric_value", ""))
-            )
-            _progress.append(
-                clean(_row.get("progress_text", ""))
-                if _row is not None
-                else clean(selected_row.get("progress_text", ""))
-            )
+        _waiting_edit_values = _render_regulator_edit_fields("waiting_manager_edit")
+        _waiting_edit_comment = st.text_area(
+            "Коментар (необов’язково)",
+            height=90,
+            key=f"waiting_manager_edit_comment_{selected_id}",
+        )
+        if st.button(
+            "Зберегти зміни",
+            use_container_width=True,
+            key=f"waiting_manager_edit_apply_{selected_id}",
+        ):
+            _waiting_errors = _regulator_edit_errors(_waiting_edit_values)
+            if _waiting_errors:
+                for error in _waiting_errors:
+                    st.error(error)
+            else:
+                try:
+                    coordinator_index = schemes.coordinator_stage_index(_req_chain)
+                    resubmit_request(
+                        request_id=int(selected_id),
+                        expected_updated_at=clean(selected_row.get("updated_at")),
+                        expected_status=approval_status,
+                        expected_chain_stage=int(_req_stage),
+                        target_chain_stage=int(coordinator_index),
+                        payload=_edit_payload(_waiting_edit_values, _waiting_edit_comment, "Координатор"),
+                        mode="stage_edit",
+                        action="Редагування координатором до вибору керівника",
+                        user=current_user,
+                        created_by_before="Координатор / до редагування",
+                        created_by_after="Координатор / відредаговані дані",
+                    )
+                    next_status, next_stage = schemes.status_after_regulator(
+                        _req_chain, coordinator_index,
+                    )
+                    approve_request_step(
+                        request_id=int(selected_id),
+                        expected_status=schemes.STATUS_COORDINATOR_REVIEW,
+                        expected_chain_stage=int(coordinator_index),
+                        new_status=next_status,
+                        new_chain_stage=int(next_stage),
+                        approval_chain=None,
+                        comment=clean(_waiting_edit_comment),
+                        action="Підтвердження координатором після швидкого редагування",
+                        user=current_user,
+                        created_by="Координатор / підтвердження редагування",
+                    )
+                    _finish_notice("✅ Дані відредаговано. Заявка й надалі очікує вибору керівника.")
+                except TransitionRejected as exc:
+                    st.error(exc.message)
+                except Exception as exc:
+                    show_incident(exc, context="Швидке редагування координатором")
+        st.markdown('</div>', unsafe_allow_html=True)
+
+
+    if _is_admin_turn and not schemes.is_final_locked(selected_row):
+        st.markdown(
+            '<div class="card decision-card"><div class="card-title">Рішення адміністратора</div>'
+            '<div class="decision-guidance">'
+            '<p>Погодження або редагування продовжує фактичний маршрут: до вже обраного керівника '
+            'або до вибору керівника під час першого проходу.</p>'
+            '<p>Супер-адміна можна додати після координатора як додаткову регулюючу ланку.</p>'
+            '<p>Повернення подавачу потребує обов’язкового коментаря.</p></div>',
+            unsafe_allow_html=True,
+        )
+        _admin_decision = st.radio(
+            "Оберіть рішення",
+            ["Погодити", "Відредагувати дані", "Додати супер-адміна після себе", "Повернути на доопрацювання"],
+            horizontal=True,
+            key=f"decision_radio_{selected_id}",
+        )
+        _admin_edit_values = (
+            _render_regulator_edit_fields("admin_edit")
+            if _admin_decision == "Відредагувати дані" else None
+        )
+        _assigned_route = (assigned_superadmins_for_admin(current_user) or [None])[0]
+        _assigned_person = _route_person(_assigned_route)
+        if _admin_decision == "Додати супер-адміна після себе":
+            if _assigned_person:
+                st.caption(
+                    f"Буде додано: {clean(_assigned_person.get('name'))} "
+                    f"({clean(_assigned_person.get('email'))})."
+                )
+            else:
+                st.error("У наявній маршрутизації не знайдено супер-адміна з активним email.")
+        _admin_comment = st.text_area(
+            "Коментар адміністратора",
+            height=110,
+            placeholder=(
+                "Обов’язково опишіть, що саме потрібно доопрацювати."
+                if _admin_decision == "Повернути на доопрацювання"
+                else "Коментар необов’язковий."
+            ),
+            key=f"admin_comment_form_{selected_id}",
+        )
+        if st.button("Застосувати рішення", use_container_width=True, key=f"admin_apply_decision_{selected_id}"):
+            errors = []
+            if _admin_decision == "Повернути на доопрацювання" and not clean(_admin_comment):
+                errors.append("Для повернення на доопрацювання обов’язково вкажіть коментар.")
+            if _admin_decision == "Відредагувати дані":
+                errors.extend(_regulator_edit_errors(_admin_edit_values))
+            if _admin_decision == "Додати супер-адміна після себе" and not _assigned_person:
+                errors.append("Неможливо визначити супер-адміна з активним email.")
+            if errors:
+                for error in dict.fromkeys(errors):
+                    st.error(error)
+            else:
+                try:
+                    if _admin_decision == "Повернути на доопрацювання":
+                        atomic_return_request(
+                            request_id=int(selected_id),
+                            expected_status=approval_status,
+                            expected_chain_stage=int(_req_stage),
+                            new_status=schemes.STATUS_RETURNED_BY_COORDINATOR,
+                            new_chain_stage=0,
+                            comment=clean(_admin_comment),
+                            action="Повернення координатором на доопрацювання",
+                            user=current_user,
+                            created_by="Координатор / повернення",
+                        )
+                        try:
+                            notify_events.notify_returned(
+                                clean(selected_row.get("email", "")),
+                                clean(selected_row.get("responsible_person", "")),
+                                selected_code, _req_year, _req_quarter,
+                                by_label="Координатор", comment=clean(_admin_comment),
+                                kind=_req_kind or "measure",
+                            )
+                        except Exception as notify_exc:
+                            show_warning("Заявку повернуто, але email не відправлено.", notify_exc, "Email повернення")
+                        _finish_notice("↩ Заявку повернуто подавачу на доопрацювання.")
+                    elif _admin_decision == "Додати супер-адміна після себе":
+                        new_chain, super_index = schemes.insert_superadmin_after(
+                            _req_chain, _req_stage, _assigned_person,
+                        )
+                        if new_chain is None:
+                            st.error("Не вдалося додати супер-адміна до маршруту.")
+                        else:
+                            approve_request_step(
+                                request_id=int(selected_id),
+                                expected_status=approval_status,
+                                expected_chain_stage=int(_req_stage),
+                                new_status=schemes.STATUS_SUPERADMIN_REVIEW,
+                                new_chain_stage=int(super_index),
+                                approval_chain=schemes.chain_to_json(new_chain),
+                                comment=clean(_admin_comment),
+                                action=f"Додано супер-адміна після координатора: {_assigned_person['name']}",
+                                user=current_user,
+                                created_by="Координатор / додавання супер-адміна",
+                            )
+                            try:
+                                notify_events.notify_included_in_chain(
+                                    _assigned_person.get("email", ""), _assigned_person.get("name", ""),
+                                    schemes.STAGE_LABELS[ROLE_SUPER_ADMIN], "Координатор",
+                                    selected_code, _req_year, _req_quarter, kind=_req_kind or "measure",
+                                )
+                                _notify_next_status(schemes.STATUS_SUPERADMIN_REVIEW, super_index, new_chain, "Координатор")
+                            except Exception as notify_exc:
+                                show_warning("Супер-адміна додано, але email не відправлено.", notify_exc, "Email супер-адміну")
+                            _finish_notice("✅ Заявку передано супер-адміну.")
+                    else:
+                        if _admin_decision == "Відредагувати дані":
+                            resubmit_request(
+                                request_id=int(selected_id),
+                                expected_updated_at=clean(selected_row.get("updated_at")),
+                                expected_status=approval_status,
+                                expected_chain_stage=int(_req_stage),
+                                target_chain_stage=int(_req_stage),
+                                payload=_edit_payload(_admin_edit_values, _admin_comment, "Координатор"),
+                                mode="stage_edit",
+                                action="Редагування координатором (прирівняно до погодження)",
+                                user=current_user,
+                                created_by_before="Координатор / до редагування",
+                                created_by_after="Координатор / відредаговані дані",
+                            )
+                        next_status, next_stage = schemes.status_after_regulator(_req_chain, _req_stage)
+                        approve_request_step(
+                            request_id=int(selected_id),
+                            expected_status=schemes.STATUS_COORDINATOR_REVIEW,
+                            expected_chain_stage=int(_req_stage),
+                            new_status=next_status,
+                            new_chain_stage=int(next_stage),
+                            approval_chain=None,
+                            comment=clean(_admin_comment),
+                            action=(
+                                "Погодження координатором після редагування"
+                                if _admin_decision == "Відредагувати дані"
+                                else "Погодження координатором"
+                            ),
+                            user=current_user,
+                            created_by="Координатор / погодження",
+                        )
+                        try:
+                            _notify_next_status(next_status, next_stage, _req_chain, "Координатор")
+                        except Exception as notify_exc:
+                            show_warning("Рішення збережено, але email не відправлено.", notify_exc, "Email після координатора")
+                        if next_status == schemes.STATUS_MANAGER_REVIEW:
+                            _finish_notice("✅ Заявку передано раніше обраному керівнику.")
+                        else:
+                            _finish_notice("✅ Заявка погоджена координатором і очікує вибору керівника.")
+                except TransitionRejected as exc:
+                    st.error(exc.message)
+                except Exception as exc:
+                    show_incident(exc, context="Атомарне рішення координатора")
+        st.markdown('</div>', unsafe_allow_html=True)
+
+
+    if _is_super_turn and not schemes.is_final_locked(selected_row):
+        st.markdown(
+            '<div class="card"><div class="card-title">Рішення супер-адміна</div>'
+            '<div class="card-subtitle">Доступні ті самі дії, що й координатору. '
+            'Після завершення заявка переходить до вже обраного керівника або до вибору керівника.</div>',
+            unsafe_allow_html=True,
+        )
+        _senior_route = senior_superadmin_for(_my_email_norm)
+        _senior_person = _route_person(_senior_route)
+        _super_options = ["Погодити", "Відредагувати дані"]
+        if _senior_person and clean(_senior_person.get("email")).lower() != _my_email_norm:
+            _super_options.append("Додати вищого супер-адміна після себе")
+        _super_options.append("Повернути на доопрацювання")
+        _super_decision = st.radio(
+            "Оберіть рішення супер-адміна",
+            _super_options,
+            horizontal=True,
+            key=f"sa_decision_{selected_id}",
+        )
+        _super_edit_values = (
+            _render_regulator_edit_fields("super_edit")
+            if _super_decision == "Відредагувати дані" else None
+        )
+        if _super_decision == "Додати вищого супер-адміна після себе":
+            st.caption(f"Буде додано: {_senior_person['name']} ({_senior_person['email']}).")
+        _super_comment = st.text_area(
+            "Коментар супер-адміна",
+            height=100,
+            placeholder=(
+                "Обов’язково опишіть, що саме потрібно доопрацювати."
+                if _super_decision == "Повернути на доопрацювання"
+                else "Коментар необов’язковий."
+            ),
+            key=f"sa_comment_{selected_id}",
+        )
+        if st.button(
+            "Підтвердити рішення супер-адміна",
+            type="primary",
+            use_container_width=True,
+            key=f"sa_confirm_{selected_id}",
+        ):
+            errors = []
+            if _super_decision == "Повернути на доопрацювання" and not clean(_super_comment):
+                errors.append("Для повернення обов’язково вкажіть коментар.")
+            if _super_decision == "Відредагувати дані":
+                errors.extend(_regulator_edit_errors(_super_edit_values))
+            if errors:
+                for error in dict.fromkeys(errors):
+                    st.error(error)
+            else:
+                try:
+                    if _super_decision == "Повернути на доопрацювання":
+                        atomic_return_request(
+                            request_id=int(selected_id),
+                            expected_status=approval_status,
+                            expected_chain_stage=int(_req_stage),
+                            new_status=schemes.STATUS_RETURNED_BY_SUPERADMIN,
+                            new_chain_stage=0,
+                            comment=clean(_super_comment),
+                            action="Повернення супер-адміном подавачу на доопрацювання",
+                            user=current_user,
+                            created_by="Супер-адмін / повернення",
+                        )
+                        try:
+                            notify_events.notify_returned(
+                                clean(selected_row.get("email", "")),
+                                clean(selected_row.get("responsible_person", "")),
+                                selected_code, _req_year, _req_quarter,
+                                by_label="Супер-адмін", comment=clean(_super_comment),
+                                kind=_req_kind or "measure",
+                            )
+                        except Exception as notify_exc:
+                            show_warning("Заявку повернуто, але email не відправлено.", notify_exc, "Email повернення супер-адміном")
+                        _finish_notice("↩ Заявку повернуто подавачу на доопрацювання.")
+                    elif _super_decision == "Додати вищого супер-адміна після себе":
+                        new_chain, senior_index = schemes.insert_superadmin_after(
+                            _req_chain, _req_stage, _senior_person,
+                        )
+                        if new_chain is None:
+                            st.error("Не вдалося додати вищого супер-адміна до маршруту.")
+                        else:
+                            approve_request_step(
+                                request_id=int(selected_id),
+                                expected_status=approval_status,
+                                expected_chain_stage=int(_req_stage),
+                                new_status=schemes.STATUS_SUPERADMIN_REVIEW,
+                                new_chain_stage=int(senior_index),
+                                approval_chain=schemes.chain_to_json(new_chain),
+                                comment=clean(_super_comment),
+                                action=f"Ескалація вищому супер-адміну: {_senior_person['name']}",
+                                user=current_user,
+                                created_by="Супер-адмін / ескалація",
+                            )
+                            try:
+                                notify_events.notify_included_in_chain(
+                                    _senior_person.get("email", ""), _senior_person.get("name", ""),
+                                    schemes.STAGE_LABELS[ROLE_SUPER_ADMIN], "Супер-адмін",
+                                    selected_code, _req_year, _req_quarter, kind=_req_kind or "measure",
+                                )
+                                _notify_next_status(schemes.STATUS_SUPERADMIN_REVIEW, senior_index, new_chain, "Супер-адмін")
+                            except Exception as notify_exc:
+                                show_warning("Вищого супер-адміна додано, але email не відправлено.", notify_exc, "Email ескалації")
+                            _finish_notice("✅ Заявку передано вищому супер-адміну.")
+                    else:
+                        if _super_decision == "Відредагувати дані":
+                            resubmit_request(
+                                request_id=int(selected_id),
+                                expected_updated_at=clean(selected_row.get("updated_at")),
+                                expected_status=approval_status,
+                                expected_chain_stage=int(_req_stage),
+                                target_chain_stage=int(_req_stage),
+                                payload=_edit_payload(_super_edit_values, _super_comment, "Супер-адмін"),
+                                mode="stage_edit",
+                                action="Редагування супер-адміном (прирівняно до погодження)",
+                                user=current_user,
+                                created_by_before="Супер-адмін / до редагування",
+                                created_by_after="Супер-адмін / відредаговані дані",
+                            )
+                        next_status, next_stage = schemes.status_after_regulator(_req_chain, _req_stage)
+                        approve_request_step(
+                            request_id=int(selected_id),
+                            expected_status=schemes.STATUS_SUPERADMIN_REVIEW,
+                            expected_chain_stage=int(_req_stage),
+                            new_status=next_status,
+                            new_chain_stage=int(next_stage),
+                            approval_chain=None,
+                            comment=clean(_super_comment),
+                            action=(
+                                "Погодження супер-адміном після редагування"
+                                if _super_decision == "Відредагувати дані"
+                                else "Погодження супер-адміном"
+                            ),
+                            user=current_user,
+                            created_by="Супер-адмін / погодження",
+                        )
+                        try:
+                            _notify_next_status(next_status, next_stage, _req_chain, "Супер-адмін")
+                        except Exception as notify_exc:
+                            show_warning("Рішення збережено, але email не відправлено.", notify_exc, "Email після супер-адміна")
+                        if next_status == schemes.STATUS_MANAGER_REVIEW:
+                            _finish_notice("✅ Заявку передано раніше обраному керівнику.")
+                        else:
+                            _finish_notice("✅ Заявка очікує вибору керівника.")
+                except TransitionRejected as exc:
+                    st.error(exc.message)
+                except Exception as exc:
+                    show_incident(exc, context="Атомарне рішення супер-адміна")
+        st.markdown('</div>', unsafe_allow_html=True)
+
+
+    if st.session_state.get("adm_last_decision_notice"):
+        st.success(st.session_state["adm_last_decision_notice"])
+        if st.button("Зрозуміло, приховати це повідомлення", key="adm_dismiss_decision_notice"):
+            st.session_state.pop("adm_last_decision_notice", None)
+            pass  # no explicit rerun: the triggering user action completes in this run
+
+
+
+    logs_df = _decision_logs
+
+    if logs_df.empty:
+        st.info("Історії змін для цієї заявки поки що немає.")
     else:
-        _facts = [clean(selected_row.get("numeric_value", ""))] * len(show_logs)
-        _progress = [clean(selected_row.get("progress_text", ""))] * len(show_logs)
-    show_logs["Фактичне значення"] = _facts
-    show_logs["Опис прогресу"] = _progress
-
-    history_table = prepare_human_log_table(
-        show_logs,
-        extra_columns=["Фактичне значення", "Опис прогресу"],
-    )
-    with st.expander("Повна історія змін заявки (табличний вигляд)"):
-        _render_html_table(
-            list(history_table.columns),
-            [list(row) for row in history_table.itertuples(index=False, name=None)],
-            empty_message="Історії змін для цієї заявки поки що немає.",
+        # Хронологічний таймлайн завжди видно без додаткового розкривання.
+        render_request_timeline(
+            logs_df,
+            title="Історія змін заявки",
+            with_table_expander=False,
         )
 
-_render_superadmin_bottom_tools()
+        show_logs = logs_df.copy()
+        # Історію розширено фактичним значенням та описом прогресу з версій
+        # заявки на момент кожної події, а за їх відсутності — поточними даними.
+        try:
+            _vers = load_versions(selected_id)
+        except Exception as exc:
+            show_warning(
+                "Історію версій завантажено не повністю.",
+                exc,
+                "Завантаження версій у повній історії заявки",
+            )
+            _vers = pd.DataFrame()
+        _log_ts = pd.to_datetime(show_logs.get("changed_at"), errors="coerce", utc=True)
+        _facts, _progress = [], []
+        if _vers is not None and not _vers.empty and "created_at" in _vers.columns:
+            _vers = _vers.copy()
+            _vers["_ts"] = pd.to_datetime(_vers["created_at"], errors="coerce", utc=True)
+            _vers = _vers.sort_values("_ts")
+            for t in _log_ts:
+                _snap = _vers[_vers["_ts"] <= t] if pd.notna(t) else _vers.iloc[0:0]
+                _row = _snap.iloc[-1] if not _snap.empty else None
+                _facts.append(
+                    clean(_row.get("numeric_value", ""))
+                    if _row is not None
+                    else clean(selected_row.get("numeric_value", ""))
+                )
+                _progress.append(
+                    clean(_row.get("progress_text", ""))
+                    if _row is not None
+                    else clean(selected_row.get("progress_text", ""))
+                )
+        else:
+            _facts = [clean(selected_row.get("numeric_value", ""))] * len(show_logs)
+            _progress = [clean(selected_row.get("progress_text", ""))] * len(show_logs)
+        show_logs["Фактичне значення"] = _facts
+        show_logs["Опис прогресу"] = _progress
 
-# ТЗ Адм.3: функцію «Архівування» повністю прибрано з адміністрування —
-# без заглушок і службових карток.
+        history_table = prepare_human_log_table(
+            show_logs,
+            extra_columns=["Фактичне значення", "Опис прогресу"],
+        )
+        with st.expander("Повна історія змін заявки (табличний вигляд)"):
+            _render_html_table(
+                list(history_table.columns),
+                [list(row) for row in history_table.itertuples(index=False, name=None)],
+                empty_message="Історії змін для цієї заявки поки що немає.",
+            )
 
+    _render_superadmin_bottom_tools()
+
+    # ТЗ Адм.3: функцію «Архівування» повністю прибрано з адміністрування —
+    # без заглушок і службових карток.
+
+
+render_page_content()
 render_footer()

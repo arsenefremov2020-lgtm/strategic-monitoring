@@ -1001,34 +1001,36 @@ st.markdown(f"""
 </div>
 """, unsafe_allow_html=True)
 
-logs_df = load_logs()
-requests_df = prepare_requests(load_requests())
-versions_df = prepare_versions(load_versions())
 
-if logs_df.empty and requests_df.empty:
-    st.warning("Журнал дій і реєстр заявок поки що порожні.")
-    render_footer()
-    st.stop()
+@st.fragment
+def render_page_content():
+    logs_df = load_logs()
+    requests_df = prepare_requests(load_requests())
+    versions_df = prepare_versions(load_versions())
 
-logs_df = prepare_logs(logs_df, requests_df)
+    if logs_df.empty and requests_df.empty:
+        st.warning("Журнал дій і реєстр заявок поки що порожні.")
+        return
 
-all_dates = []
-if "changed_at_dt" in logs_df.columns and not logs_df.empty:
-    all_dates += logs_df["changed_at_dt"].dropna().dt.date.tolist()
-if "request_date_dt" in requests_df.columns and not requests_df.empty:
-    all_dates += requests_df["request_date_dt"].dropna().dt.date.tolist()
+    logs_df = prepare_logs(logs_df, requests_df)
 
-if all_dates:
-    min_available_date = min(all_dates)
-    max_available_date = max(all_dates)
-else:
-    min_available_date = date.today() - timedelta(days=30)
-    max_available_date = date.today()
+    all_dates = []
+    if "changed_at_dt" in logs_df.columns and not logs_df.empty:
+        all_dates += logs_df["changed_at_dt"].dropna().dt.date.tolist()
+    if "request_date_dt" in requests_df.columns and not requests_df.empty:
+        all_dates += requests_df["request_date_dt"].dropna().dt.date.tolist()
 
-default_start = min_available_date
-default_end = max_available_date
+    if all_dates:
+        min_available_date = min(all_dates)
+        max_available_date = max(all_dates)
+    else:
+        min_available_date = date.today() - timedelta(days=30)
+        max_available_date = date.today()
 
-st.markdown("""
+    default_start = min_available_date
+    default_end = max_available_date
+
+    st.markdown("""
 <div class="card">
     <div class="card-title">Параметри відбору</div>
     <div class="card-subtitle">
@@ -1038,193 +1040,192 @@ st.markdown("""
     <div class="parameter-panel">
 """, unsafe_allow_html=True)
 
-p1, p2, p3 = st.columns(3)
+    p1, p2, p3 = st.columns(3)
 
-with p1:
-    st.markdown('<div class="parameter-box"><div class="parameter-label">Початкова дата</div>', unsafe_allow_html=True)
-    selected_start_date = st.date_input(
-        "Початкова дата",
-        value=default_start,
-        min_value=min_available_date,
-        max_value=max_available_date,
-        format="DD.MM.YYYY",
-        label_visibility="collapsed"
-    )
-    st.markdown('</div>', unsafe_allow_html=True)
+    with p1:
+        st.markdown('<div class="parameter-box"><div class="parameter-label">Початкова дата</div>', unsafe_allow_html=True)
+        selected_start_date = st.date_input(
+            "Початкова дата",
+            value=default_start,
+            min_value=min_available_date,
+            max_value=max_available_date,
+            format="DD.MM.YYYY",
+            label_visibility="collapsed"
+        )
+        st.markdown('</div>', unsafe_allow_html=True)
 
-with p2:
-    st.markdown('<div class="parameter-box"><div class="parameter-label">Кінцева дата</div>', unsafe_allow_html=True)
-    selected_end_date = st.date_input(
-        "Кінцева дата",
-        value=default_end,
-        min_value=min_available_date,
-        max_value=max_available_date,
-        format="DD.MM.YYYY",
-        label_visibility="collapsed"
-    )
-    st.markdown('</div>', unsafe_allow_html=True)
+    with p2:
+        st.markdown('<div class="parameter-box"><div class="parameter-label">Кінцева дата</div>', unsafe_allow_html=True)
+        selected_end_date = st.date_input(
+            "Кінцева дата",
+            value=default_end,
+            min_value=min_available_date,
+            max_value=max_available_date,
+            format="DD.MM.YYYY",
+            label_visibility="collapsed"
+        )
+        st.markdown('</div>', unsafe_allow_html=True)
 
-with p3:
-    st.markdown('<div class="parameter-box"><div class="parameter-label">Пошук</div>', unsafe_allow_html=True)
-    search = st.text_input(
-        "Пошук",
-        placeholder="ID, код заходу, статус, коментар, відповідальна особа...",
-        label_visibility="collapsed"
-    )
-    st.markdown('</div>', unsafe_allow_html=True)
+    with p3:
+        st.markdown('<div class="parameter-box"><div class="parameter-label">Пошук</div>', unsafe_allow_html=True)
+        search = st.text_input(
+            "Пошук",
+            placeholder="ID, код заходу, статус, коментар, відповідальна особа...",
+            label_visibility="collapsed"
+        )
+        st.markdown('</div>', unsafe_allow_html=True)
 
-if selected_start_date > selected_end_date:
-    st.error("Початкова дата не може бути пізнішою за кінцеву дату.")
-    render_footer()
-    st.stop()
+    if selected_start_date > selected_end_date:
+        st.error("Початкова дата не може бути пізнішою за кінцеву дату.")
+        return
 
-p4, p5, p6 = st.columns(3)
+    p4, p5, p6 = st.columns(3)
 
-with p4:
-    st.markdown('<div class="parameter-box"><div class="parameter-label">Самостійний структурний підрозділ</div>', unsafe_allow_html=True)
-    departments = ["Усі"]
-    dep_sources = []
-    for df in [logs_df, requests_df, versions_df]:
-        if "department" in df.columns:
-            dep_sources += df["department"].dropna().astype(str).tolist()
-    departments += sorted(list(set([d for d in dep_sources if d and d.lower() != "nan"])), key=natural_sort_key)
-    selected_departments = st.multiselect("Самостійний структурний підрозділ", departments, default=["Усі"], label_visibility="collapsed")
-    st.markdown('</div>', unsafe_allow_html=True)
+    with p4:
+        st.markdown('<div class="parameter-box"><div class="parameter-label">Самостійний структурний підрозділ</div>', unsafe_allow_html=True)
+        departments = ["Усі"]
+        dep_sources = []
+        for df in [logs_df, requests_df, versions_df]:
+            if "department" in df.columns:
+                dep_sources += df["department"].dropna().astype(str).tolist()
+        departments += sorted(list(set([d for d in dep_sources if d and d.lower() != "nan"])), key=natural_sort_key)
+        selected_departments = st.multiselect("Самостійний структурний підрозділ", departments, default=["Усі"], label_visibility="collapsed")
+        st.markdown('</div>', unsafe_allow_html=True)
 
-with p5:
-    st.markdown('<div class="parameter-box"><div class="parameter-label">Рік</div>', unsafe_allow_html=True)
-    years = ["Усі"]
-    year_sources = []
-    for df in [logs_df, requests_df, versions_df]:
-        if "year" in df.columns:
-            year_sources += df["year"].dropna().astype(str).tolist()
-    years += sorted(list(set([y for y in year_sources if y and y.lower() != "nan"])), key=natural_sort_key)
-    selected_years = st.multiselect("Рік", years, default=["Усі"], label_visibility="collapsed")
-    st.markdown('</div>', unsafe_allow_html=True)
+    with p5:
+        st.markdown('<div class="parameter-box"><div class="parameter-label">Рік</div>', unsafe_allow_html=True)
+        years = ["Усі"]
+        year_sources = []
+        for df in [logs_df, requests_df, versions_df]:
+            if "year" in df.columns:
+                year_sources += df["year"].dropna().astype(str).tolist()
+        years += sorted(list(set([y for y in year_sources if y and y.lower() != "nan"])), key=natural_sort_key)
+        selected_years = st.multiselect("Рік", years, default=["Усі"], label_visibility="collapsed")
+        st.markdown('</div>', unsafe_allow_html=True)
 
-with p6:
-    st.markdown('<div class="parameter-box"><div class="parameter-label">Квартал</div>', unsafe_allow_html=True)
-    quarter_order = {"I": 1, "II": 2, "III": 3, "IV": 4}
-    quarters = ["Усі"]
-    quarter_sources = []
-    for df in [logs_df, requests_df, versions_df]:
-        if "quarter" in df.columns:
-            quarter_sources += df["quarter"].dropna().astype(str).tolist()
-    quarters += sorted(list(set([q for q in quarter_sources if q and q.lower() != "nan"])), key=lambda x: quarter_order.get(str(x), 99))
-    selected_quarters = st.multiselect("Квартал", quarters, default=["Усі"], label_visibility="collapsed")
-    st.markdown('</div>', unsafe_allow_html=True)
+    with p6:
+        st.markdown('<div class="parameter-box"><div class="parameter-label">Квартал</div>', unsafe_allow_html=True)
+        quarter_order = {"I": 1, "II": 2, "III": 3, "IV": 4}
+        quarters = ["Усі"]
+        quarter_sources = []
+        for df in [logs_df, requests_df, versions_df]:
+            if "quarter" in df.columns:
+                quarter_sources += df["quarter"].dropna().astype(str).tolist()
+        quarters += sorted(list(set([q for q in quarter_sources if q and q.lower() != "nan"])), key=lambda x: quarter_order.get(str(x), 99))
+        selected_quarters = st.multiselect("Квартал", quarters, default=["Усі"], label_visibility="collapsed")
+        st.markdown('</div>', unsafe_allow_html=True)
 
-p7, p8, p9 = st.columns(3)
+    p7, p8, p9 = st.columns(3)
 
-with p7:
-    st.markdown('<div class="parameter-box"><div class="parameter-label">Дія в журналі</div>', unsafe_allow_html=True)
-    actions = ["Усі"]
-    if "action" in logs_df.columns:
-        actions += sorted(logs_df["action"].dropna().astype(str).unique().tolist())
-    selected_actions = st.multiselect("Дія в журналі", actions, default=["Усі"], label_visibility="collapsed")
-    st.markdown('</div>', unsafe_allow_html=True)
+    with p7:
+        st.markdown('<div class="parameter-box"><div class="parameter-label">Дія в журналі</div>', unsafe_allow_html=True)
+        actions = ["Усі"]
+        if "action" in logs_df.columns:
+            actions += sorted(logs_df["action"].dropna().astype(str).unique().tolist())
+        selected_actions = st.multiselect("Дія в журналі", actions, default=["Усі"], label_visibility="collapsed")
+        st.markdown('</div>', unsafe_allow_html=True)
 
-with p8:
-    st.markdown('<div class="parameter-box"><div class="parameter-label">Ким змінено</div>', unsafe_allow_html=True)
-    changed_by_values = ["Усі"]
-    if "changed_by" in logs_df.columns:
-        changed_by_values += sorted(logs_df["changed_by"].dropna().astype(str).unique().tolist())
-    selected_changed_by = st.multiselect("Ким змінено", changed_by_values, default=["Усі"], label_visibility="collapsed")
-    st.markdown('</div>', unsafe_allow_html=True)
+    with p8:
+        st.markdown('<div class="parameter-box"><div class="parameter-label">Ким змінено</div>', unsafe_allow_html=True)
+        changed_by_values = ["Усі"]
+        if "changed_by" in logs_df.columns:
+            changed_by_values += sorted(logs_df["changed_by"].dropna().astype(str).unique().tolist())
+        selected_changed_by = st.multiselect("Ким змінено", changed_by_values, default=["Усі"], label_visibility="collapsed")
+        st.markdown('</div>', unsafe_allow_html=True)
 
-with p9:
-    st.markdown('<div class="parameter-box"><div class="parameter-label">Статус модерації заявок</div>', unsafe_allow_html=True)
-    approval_statuses = ["Усі"]
-    if "approval_status" in requests_df.columns:
-        approval_statuses += sorted(requests_df["approval_status"].fillna("Невідомо").astype(str).unique().tolist())
-    selected_approval_statuses = st.multiselect(
-        "Статус модерації заявок",
-        approval_statuses,
-        default=["Усі"],
-        label_visibility="collapsed"
-    )
-    st.markdown('</div>', unsafe_allow_html=True)
+    with p9:
+        st.markdown('<div class="parameter-box"><div class="parameter-label">Статус модерації заявок</div>', unsafe_allow_html=True)
+        approval_statuses = ["Усі"]
+        if "approval_status" in requests_df.columns:
+            approval_statuses += sorted(requests_df["approval_status"].fillna("Невідомо").astype(str).unique().tolist())
+        selected_approval_statuses = st.multiselect(
+            "Статус модерації заявок",
+            approval_statuses,
+            default=["Усі"],
+            label_visibility="collapsed"
+        )
+        st.markdown('</div>', unsafe_allow_html=True)
 
-st.markdown("""
+    st.markdown("""
     </div>
 </div>
 """, unsafe_allow_html=True)
 
-# DEMO 1.9: параметри журналу застосовуються тільки після кнопки.
-_j_defaults = {"departments": ["Усі"], "years": ["Усі"], "quarters": ["Усі"], "actions": ["Усі"], "changed_by": ["Усі"], "approval": ["Усі"], "search": ""}
-if "journal_filters_applied_v19" not in st.session_state:
-    st.session_state["journal_filters_applied_v19"] = _j_defaults.copy()
-_j1, _j2, _j3 = st.columns([1, 1, 1.5])
-with _j1:
-    if st.button("Застосувати обрані параметри", type="primary", use_container_width=True, key="journal_apply_filters_v19"):
-        st.session_state["journal_filters_applied_v19"] = {
-            "departments": list(selected_departments or ["Усі"]),
-            "years": list(selected_years or ["Усі"]),
-            "quarters": list(selected_quarters or ["Усі"]),
-            "actions": list(selected_actions or ["Усі"]),
-            "changed_by": list(selected_changed_by or ["Усі"]),
-            "approval": list(selected_approval_statuses or ["Усі"]),
-            "search": search,
-        }
-        pass  # no explicit rerun: the triggering user action completes in this run
-with _j2:
-    if st.button("Скинути параметри", use_container_width=True, key="journal_reset_filters_v19"):
+    # DEMO 1.9: параметри журналу застосовуються тільки після кнопки.
+    _j_defaults = {"departments": ["Усі"], "years": ["Усі"], "quarters": ["Усі"], "actions": ["Усі"], "changed_by": ["Усі"], "approval": ["Усі"], "search": ""}
+    if "journal_filters_applied_v19" not in st.session_state:
         st.session_state["journal_filters_applied_v19"] = _j_defaults.copy()
-        pass  # no explicit rerun: the triggering user action completes in this run
-with _j3:
-    st.caption("Журнал показує зміни за застосованими параметрами; email-сповіщення вмикаються окремим перемикачем.")
-_j_applied = st.session_state.get("journal_filters_applied_v19", _j_defaults.copy())
-selected_departments = _j_applied.get("departments", ["Усі"])
-selected_years = _j_applied.get("years", ["Усі"])
-selected_quarters = _j_applied.get("quarters", ["Усі"])
-selected_actions = _j_applied.get("actions", ["Усі"])
-selected_changed_by = _j_applied.get("changed_by", ["Усі"])
-selected_approval_statuses = _j_applied.get("approval", ["Усі"])
-search = _j_applied.get("search", "")
+    _j1, _j2, _j3 = st.columns([1, 1, 1.5])
+    with _j1:
+        if st.button("Застосувати обрані параметри", type="primary", use_container_width=True, key="journal_apply_filters_v19"):
+            st.session_state["journal_filters_applied_v19"] = {
+                "departments": list(selected_departments or ["Усі"]),
+                "years": list(selected_years or ["Усі"]),
+                "quarters": list(selected_quarters or ["Усі"]),
+                "actions": list(selected_actions or ["Усі"]),
+                "changed_by": list(selected_changed_by or ["Усі"]),
+                "approval": list(selected_approval_statuses or ["Усі"]),
+                "search": search,
+            }
+            pass  # no explicit rerun: the triggering user action completes in this run
+    with _j2:
+        if st.button("Скинути параметри", use_container_width=True, key="journal_reset_filters_v19"):
+            st.session_state["journal_filters_applied_v19"] = _j_defaults.copy()
+            pass  # no explicit rerun: the triggering user action completes in this run
+    with _j3:
+        st.caption("Журнал показує зміни за застосованими параметрами; email-сповіщення вмикаються окремим перемикачем.")
+    _j_applied = st.session_state.get("journal_filters_applied_v19", _j_defaults.copy())
+    selected_departments = _j_applied.get("departments", ["Усі"])
+    selected_years = _j_applied.get("years", ["Усі"])
+    selected_quarters = _j_applied.get("quarters", ["Усі"])
+    selected_actions = _j_applied.get("actions", ["Усі"])
+    selected_changed_by = _j_applied.get("changed_by", ["Усі"])
+    selected_approval_statuses = _j_applied.get("approval", ["Усі"])
+    search = _j_applied.get("search", "")
 
-filtered_logs = apply_common_filters(
-    logs_df,
-    selected_departments=selected_departments,
-    selected_actions=selected_actions,
-    selected_changed_by=selected_changed_by,
-    selected_years=selected_years,
-    selected_quarters=selected_quarters,
-    search=search
-)
-filtered_logs = apply_date_filter(filtered_logs, "changed_at_dt", selected_start_date, selected_end_date)
+    filtered_logs = apply_common_filters(
+        logs_df,
+        selected_departments=selected_departments,
+        selected_actions=selected_actions,
+        selected_changed_by=selected_changed_by,
+        selected_years=selected_years,
+        selected_quarters=selected_quarters,
+        search=search
+    )
+    filtered_logs = apply_date_filter(filtered_logs, "changed_at_dt", selected_start_date, selected_end_date)
 
-filtered_requests = filter_requests(
-    requests_df,
-    selected_departments=selected_departments,
-    selected_years=selected_years,
-    selected_quarters=selected_quarters,
-    search=search,
-    start_date=selected_start_date,
-    end_date=selected_end_date
-)
+    filtered_requests = filter_requests(
+        requests_df,
+        selected_departments=selected_departments,
+        selected_years=selected_years,
+        selected_quarters=selected_quarters,
+        search=search,
+        start_date=selected_start_date,
+        end_date=selected_end_date
+    )
 
-approval_selection = normalize_multi_selection(selected_approval_statuses)
-if approval_selection is not None and "approval_status" in filtered_requests.columns:
-    filtered_requests = filtered_requests[filtered_requests["approval_status"].fillna("Невідомо").astype(str).isin(approval_selection)]
+    approval_selection = normalize_multi_selection(selected_approval_statuses)
+    if approval_selection is not None and "approval_status" in filtered_requests.columns:
+        filtered_requests = filtered_requests[filtered_requests["approval_status"].fillna("Невідомо").astype(str).isin(approval_selection)]
 
-not_moderated_requests = filtered_requests[
-    filtered_requests["approval_status"].apply(is_not_moderated)
-].copy() if "approval_status" in filtered_requests.columns else filtered_requests.copy()
+    not_moderated_requests = filtered_requests[
+        filtered_requests["approval_status"].apply(is_not_moderated)
+    ].copy() if "approval_status" in filtered_requests.columns else filtered_requests.copy()
 
-unique_request_ids_from_logs = filtered_logs["request_id"].nunique() if "request_id" in filtered_logs.columns and not filtered_logs.empty else 0
-unique_actions = filtered_logs["action"].nunique() if "action" in filtered_logs.columns and not filtered_logs.empty else 0
+    unique_request_ids_from_logs = filtered_logs["request_id"].nunique() if "request_id" in filtered_logs.columns and not filtered_logs.empty else 0
+    unique_actions = filtered_logs["action"].nunique() if "action" in filtered_logs.columns and not filtered_logs.empty else 0
 
-st.markdown('<div class="card"><div class="card-title">Ключові показники журналу</div><div class="card-subtitle">Зведення за обраним календарним періодом і параметрами відбору.</div>', unsafe_allow_html=True)
+    st.markdown('<div class="card"><div class="card-title">Ключові показники журналу</div><div class="card-subtitle">Зведення за обраним календарним періодом і параметрами відбору.</div>', unsafe_allow_html=True)
 
-render_metric_cards(
-    total_logs=len(filtered_logs),
-    unique_requests=unique_request_ids_from_logs,
-    unique_actions=unique_actions,
-    total_versions=len(versions_df),
-    pending_requests=len(not_moderated_requests)
-)
+    render_metric_cards(
+        total_logs=len(filtered_logs),
+        unique_requests=unique_request_ids_from_logs,
+        unique_actions=unique_actions,
+        total_versions=len(versions_df),
+        pending_requests=len(not_moderated_requests)
+    )
 
-st.markdown(f"""
+    st.markdown(f"""
 <div class="badge-wrap">
     <div class="badge">● Період: {format_date_range(selected_start_date, selected_end_date)}</div>
     <div class="badge badge-green">● Заявок у періоді: {len(filtered_requests)}</div>
@@ -1233,9 +1234,9 @@ st.markdown(f"""
 </div>
 """, unsafe_allow_html=True)
 
-st.markdown('</div>', unsafe_allow_html=True)
+    st.markdown('</div>', unsafe_allow_html=True)
 
-st.markdown("""
+    st.markdown("""
 <div class="card">
     <div class="card-title">Заявки за обраний період</div>
     <div class="card-subtitle">
@@ -1243,229 +1244,233 @@ st.markdown("""
     </div>
 """, unsafe_allow_html=True)
 
-tab_pending, tab_all_requests = st.tabs(["Не пройшли модерацію", "Усі заявки за період"])
+    tab_pending, tab_all_requests = st.tabs(["Не пройшли модерацію", "Усі заявки за період"])
 
-with tab_pending:
-    st.markdown(f"""
+    with tab_pending:
+        st.markdown(f"""
     <div class="status-panel">
         <div class="status-title">Заявки без завершеної модерації: {len(not_moderated_requests)}</div>
         <div class="small-note">Вибірка формується за правилом: статус модерації не дорівнює «Погоджено» або статус відсутній.</div>
     </div>
     """, unsafe_allow_html=True)
-    pending_export = display_requests_table(not_moderated_requests)
+        pending_export = display_requests_table(not_moderated_requests)
 
-with tab_all_requests:
-    # Перемикач типу об'єкта подання: заходи чи індикатори СЦ/завдань
-    if "object_kind" in filtered_requests.columns:
-        _kind_choice = st.radio(
-            "Тип подань",
-            ["📊 Заходи", "🎯 Індикатори СЦ та завдань", "Усі"],
-            horizontal=True,
-            key="journal_kind_toggle",
-        )
-        if _kind_choice.startswith("📊"):
-            filtered_requests = filtered_requests[
-                filtered_requests["object_kind"].fillna("measure").astype(str) != "indicator"
-            ]
-        elif _kind_choice.startswith("🎯"):
-            filtered_requests = filtered_requests[
-                filtered_requests["object_kind"].astype(str) == "indicator"
-            ]
-
-    all_requests_export = display_requests_table(filtered_requests)
-
-st.markdown('</div>', unsafe_allow_html=True)
-
-# ──────────────────────────────────────────────
-# ЗАЯВКИ, ЩО ОЧІКУЮТЬ ПОНАД 5 ДНІВ (ТЗ Жур.16)
-# ──────────────────────────────────────────────
-try:
-    _stale_now = now_kyiv()
-    _stale_src = requests_df.copy()
-    if not _stale_src.empty and "approval_status" in _stale_src.columns:
-        _stale_src = _stale_src[
-            _stale_src["approval_status"].map(schemes.is_waiting)
-        ].copy()
-        if not _stale_src.empty and "submitted_at" in _stale_src.columns:
-            def _stage_started_at(row):
-                request_id = pd.to_numeric(pd.Series([row.get("id")]), errors="coerce").iloc[0]
-                current_status = str(row.get("approval_status") or "").strip()
-                if pd.notna(request_id) and not logs_df.empty and {"request_id", "new_status", "changed_at_dt"}.issubset(logs_df.columns):
-                    matching = logs_df[
-                        (pd.to_numeric(logs_df["request_id"], errors="coerce") == int(request_id))
-                        & (logs_df["new_status"].astype(str).str.strip() == current_status)
-                    ]
-                    if not matching.empty:
-                        ts = pd.to_datetime(matching["changed_at_dt"], errors="coerce", utc=True).dropna()
-                        if not ts.empty:
-                            return ts.max()
-                return pd.to_datetime(row.get("submitted_at"), errors="coerce", utc=True)
-
-            _stale_src["_ts"] = _stale_src.apply(_stage_started_at, axis=1)
-            _stale_src["Днів в очікуванні"] = _stale_src["_ts"].map(
-                lambda t: (_stale_now - t.to_pydatetime()).days
-                if pd.notna(t) else None
+    with tab_all_requests:
+        # Перемикач типу об'єкта подання: заходи чи індикатори СЦ/завдань
+        if "object_kind" in filtered_requests.columns:
+            _kind_choice = st.radio(
+                "Тип подань",
+                ["📊 Заходи", "🎯 Індикатори СЦ та завдань", "Усі"],
+                horizontal=True,
+                key="journal_kind_toggle",
             )
-            _stale = _stale_src[
-                pd.to_numeric(_stale_src["Днів в очікуванні"],
-                              errors="coerce").fillna(0) > 5
-            ]
-            if not _stale.empty:
-                st.markdown(
-                    '<div class="card"><div class="card-title">⏰ Заявки, що '
-                    'очікують понад 5 днів</div>'
-                    '<div class="card-subtitle">Службовий контрольний перелік: '
-                    'за легендою системи такі відомості вважаються '
-                    '«Не враховано», доки їх не погоджено.</div>',
-                    unsafe_allow_html=True,
-                )
-                _stale_show = _stale.rename(columns={
-                    "id": "№ заявки", "strat_code": "Код заходу",
-                    "department": "ССП", "year": "Рік", "quarter": "Квартал",
-                    "approval_status": "Статус погодження",
-                })
-                _stale_cols = ["№ заявки", "Код заходу", "ССП", "Рік",
-                               "Квартал", "Статус погодження",
-                               "Днів в очікуванні"]
-                render_readonly_table(
-                    _stale_show[[c for c in _stale_cols if c in _stale_show.columns]]
-                    .sort_values("Днів в очікуванні", ascending=False),
-                    visual_style="signal", variant="log",
-                )
-                st.markdown('</div>', unsafe_allow_html=True)
-except Exception as exc:
-    show_warning(
-        "Блок заявок із тривалим очікуванням не відображено.",
-        exc,
-        "Побудова блоку тривалого очікування в журналі дій",
-    )
+            if _kind_choice.startswith("📊"):
+                filtered_requests = filtered_requests[
+                    filtered_requests["object_kind"].fillna("measure").astype(str) != "indicator"
+                ]
+            elif _kind_choice.startswith("🎯"):
+                filtered_requests = filtered_requests[
+                    filtered_requests["object_kind"].astype(str) == "indicator"
+                ]
 
-st.markdown('<div class="card"><div class="card-title">Повний журнал дій</div><div class="card-subtitle">Детальний перелік системних подій за обраними параметрами відбору. Графіки з цієї сторінки прибрано, щоб залишити лише контрольні таблиці та календарний відбір.</div>', unsafe_allow_html=True)
+        all_requests_export = display_requests_table(filtered_requests)
 
-logs_export = display_logs_table(filtered_logs)
-
-st.markdown('</div>', unsafe_allow_html=True)
-
-# ──────────────────────────────────────────────
-# ТАЙМЛАЙН ОДНІЄЇ ЗАЯВКИ (ТЗ 9.8 — «через окрему кнопку»)
-# ──────────────────────────────────────────────
-st.markdown(
-    '<div class="card"><div class="card-title">Таймлайн однієї заявки</div>'
-    '<div class="card-subtitle">Ланцюг подій по конкретній заявці у вигляді '
-    'хронологічного таймлайну — тим самим компонентом, що й у кабінетах '
-    'погодження.</div>',
-    unsafe_allow_html=True,
-)
-_tl_ids = []
-if not logs_df.empty and "request_id" in logs_df.columns:
-    _tl_ids = sorted(
-        {int(v) for v in pd.to_numeric(logs_df["request_id"], errors="coerce")
-         .dropna().astype(int).tolist()}
-    )
-if not _tl_ids:
-    st.info("У журналі поки що немає подій, прив'язаних до заявок.")
-else:
-    _tl_c1, _tl_c2 = st.columns([2, 1])
-    with _tl_c1:
-        _tl_selected = st.selectbox(
-            "Номер заявки",
-            _tl_ids,
-            key="journal_timeline_request_v19",
-            format_func=lambda v: f"Заявка № {v}",
-        )
-    with _tl_c2:
-        st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
-        _tl_show = st.button(
-            "Показати таймлайн",
-            use_container_width=True,
-            key="journal_timeline_btn_v19",
-        )
-    if _tl_show:
-        st.session_state["journal_timeline_shown_v19"] = int(_tl_selected)
-    _tl_active = st.session_state.get("journal_timeline_shown_v19")
-    if _tl_active is not None and _tl_active in _tl_ids:
-        _tl_logs = logs_df[
-            pd.to_numeric(logs_df["request_id"], errors="coerce") == _tl_active
-        ]
-        render_request_timeline(
-            _tl_logs,
-            title=f"Заявка № {_tl_active} — усі події",
-            with_table_expander=False,
-        )
-st.markdown('</div>', unsafe_allow_html=True)
-
-show_notifications = st.toggle(
-    "Показати email-сповіщення",
-    value=False,
-    key="journal_show_notifications_v19",
-    help="Увімкніть тільки коли треба перевірити відправлені листи або помилки email."
-)
-notifications_export = pd.DataFrame()
-if show_notifications:
-    st.markdown('<div class="card"><div class="card-title">Email-сповіщення</div><div class="card-subtitle">Окремий службовий режим, щоб не перевантажувати журнал.</div>', unsafe_allow_html=True)
-    # Виправлення (09.07.2026, п.5): дані сповіщень раніше ніде не
-    # завантажувалися, через що перемикач завершувався помилкою. Тепер
-    # журнал сповіщень читається ЛИШЕ коли перемикач увімкнено.
-    notifications_df = load_notification_log()
-    _notif = notifications_df.copy()
-    if not _notif.empty and "sent_at" in _notif.columns:
-        _notif["sent_at_dt"] = pd.to_datetime(_notif["sent_at"], errors="coerce")
-        _notif = _notif[(_notif["sent_at_dt"].dt.date >= selected_start_date) & (_notif["sent_at_dt"].dt.date <= selected_end_date)]
-    notifications_export = display_notifications_table(_notif)
     st.markdown('</div>', unsafe_allow_html=True)
 
-st.markdown('<div class="card"><div class="card-title">Версії заявок</div><div class="card-subtitle">Попередні та повторно подані версії заявок у межах обраного періоду.</div>', unsafe_allow_html=True)
+    # ──────────────────────────────────────────────
+    # ЗАЯВКИ, ЩО ОЧІКУЮТЬ ПОНАД 5 ДНІВ (ТЗ Жур.16)
+    # ──────────────────────────────────────────────
+    try:
+        _stale_now = now_kyiv()
+        _stale_src = requests_df.copy()
+        if not _stale_src.empty and "approval_status" in _stale_src.columns:
+            _stale_src = _stale_src[
+                _stale_src["approval_status"].map(schemes.is_waiting)
+            ].copy()
+            if not _stale_src.empty and "submitted_at" in _stale_src.columns:
+                def _stage_started_at(row):
+                    request_id = pd.to_numeric(pd.Series([row.get("id")]), errors="coerce").iloc[0]
+                    current_status = str(row.get("approval_status") or "").strip()
+                    if pd.notna(request_id) and not logs_df.empty and {"request_id", "new_status", "changed_at_dt"}.issubset(logs_df.columns):
+                        matching = logs_df[
+                            (pd.to_numeric(logs_df["request_id"], errors="coerce") == int(request_id))
+                            & (logs_df["new_status"].astype(str).str.strip() == current_status)
+                        ]
+                        if not matching.empty:
+                            ts = pd.to_datetime(matching["changed_at_dt"], errors="coerce", utc=True).dropna()
+                            if not ts.empty:
+                                return ts.max()
+                    return pd.to_datetime(row.get("submitted_at"), errors="coerce", utc=True)
 
-versions_export = display_versions_table(
-    versions_df,
-    selected_departments=selected_departments,
-    selected_years=selected_years,
-    selected_quarters=selected_quarters,
-    search=search,
-    start_date=selected_start_date,
-    end_date=selected_end_date
-)
-
-st.markdown('</div>', unsafe_allow_html=True)
-
-st.markdown('<div class="card"><div class="card-title">Експорт журналу</div><div class="card-subtitle">Завантаження поточного зрізу журналу, заявок без завершеної модерації, усіх заявок за період і версій.</div>', unsafe_allow_html=True)
-
-_export_sheets = {
-    "Журнал дій": logs_export,
-    "Не пройшли модерацію": pending_export,
-    "Заявки за період": all_requests_export,
-    "Версії заявок": versions_export,
-}
-if not notifications_export.empty:
-    _export_sheets["Email-сповіщення"] = notifications_export
-excel_file = dataframe_to_excel(_export_sheets)
-
-ec1, ec2 = st.columns(2)
-with ec1:
-    st.download_button(
-        "Завантажити журнал і заявки XLSX",
-        data=excel_file,
-        file_name=f"audit_log_requests_{now_kyiv().strftime('%Y%m%d_%H%M')}.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        use_container_width=True
-    )
-with ec2:
-    _docx_file = core_exports.dataframes_to_docx_landscape(
-        _export_sheets,
-        title="Журнал дій системи моніторингу",
-        subtitle=f"Період: {format_date_range(selected_start_date, selected_end_date)}",
-    )
-    if _docx_file is not None:
-        st.download_button(
-            "Завантажити журнал DOCX (альбомний)",
-            data=_docx_file,
-            file_name=f"audit_log_requests_{now_kyiv().strftime('%Y%m%d_%H%M')}.docx",
-            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            use_container_width=True
+                _stale_src["_ts"] = _stale_src.apply(_stage_started_at, axis=1)
+                _stale_src["Днів в очікуванні"] = _stale_src["_ts"].map(
+                    lambda t: (_stale_now - t.to_pydatetime()).days
+                    if pd.notna(t) else None
+                )
+                _stale = _stale_src[
+                    pd.to_numeric(_stale_src["Днів в очікуванні"],
+                                  errors="coerce").fillna(0) > 5
+                ]
+                if not _stale.empty:
+                    st.markdown(
+                        '<div class="card"><div class="card-title">⏰ Заявки, що '
+                        'очікують понад 5 днів</div>'
+                        '<div class="card-subtitle">Службовий контрольний перелік: '
+                        'за легендою системи такі відомості вважаються '
+                        '«Не враховано», доки їх не погоджено.</div>',
+                        unsafe_allow_html=True,
+                    )
+                    _stale_show = _stale.rename(columns={
+                        "id": "№ заявки", "strat_code": "Код заходу",
+                        "department": "ССП", "year": "Рік", "quarter": "Квартал",
+                        "approval_status": "Статус погодження",
+                    })
+                    _stale_cols = ["№ заявки", "Код заходу", "ССП", "Рік",
+                                   "Квартал", "Статус погодження",
+                                   "Днів в очікуванні"]
+                    render_readonly_table(
+                        _stale_show[[c for c in _stale_cols if c in _stale_show.columns]]
+                        .sort_values("Днів в очікуванні", ascending=False),
+                        visual_style="signal", variant="log",
+                    )
+                    st.markdown('</div>', unsafe_allow_html=True)
+    except Exception as exc:
+        show_warning(
+            "Блок заявок із тривалим очікуванням не відображено.",
+            exc,
+            "Побудова блоку тривалого очікування в журналі дій",
         )
+
+    st.markdown('<div class="card"><div class="card-title">Повний журнал дій</div><div class="card-subtitle">Детальний перелік системних подій за обраними параметрами відбору. Графіки з цієї сторінки прибрано, щоб залишити лише контрольні таблиці та календарний відбір.</div>', unsafe_allow_html=True)
+
+    logs_export = display_logs_table(filtered_logs)
+
+    st.markdown('</div>', unsafe_allow_html=True)
+
+    # ──────────────────────────────────────────────
+    # ТАЙМЛАЙН ОДНІЄЇ ЗАЯВКИ (ТЗ 9.8 — «через окрему кнопку»)
+    # ──────────────────────────────────────────────
+    st.markdown(
+        '<div class="card"><div class="card-title">Таймлайн однієї заявки</div>'
+        '<div class="card-subtitle">Ланцюг подій по конкретній заявці у вигляді '
+        'хронологічного таймлайну — тим самим компонентом, що й у кабінетах '
+        'погодження.</div>',
+        unsafe_allow_html=True,
+    )
+    _tl_ids = []
+    if not logs_df.empty and "request_id" in logs_df.columns:
+        _tl_ids = sorted(
+            {int(v) for v in pd.to_numeric(logs_df["request_id"], errors="coerce")
+             .dropna().astype(int).tolist()}
+        )
+    if not _tl_ids:
+        st.info("У журналі поки що немає подій, прив'язаних до заявок.")
     else:
-        st.caption("DOCX-експорт недоступний: перевірте пакет python-docx у requirements.txt.")
+        _tl_c1, _tl_c2 = st.columns([2, 1])
+        with _tl_c1:
+            _tl_selected = st.selectbox(
+                "Номер заявки",
+                _tl_ids,
+                key="journal_timeline_request_v19",
+                format_func=lambda v: f"Заявка № {v}",
+            )
+        with _tl_c2:
+            st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+            _tl_show = st.button(
+                "Показати таймлайн",
+                use_container_width=True,
+                key="journal_timeline_btn_v19",
+            )
+        if _tl_show:
+            st.session_state["journal_timeline_shown_v19"] = int(_tl_selected)
+        _tl_active = st.session_state.get("journal_timeline_shown_v19")
+        if _tl_active is not None and _tl_active in _tl_ids:
+            _tl_logs = logs_df[
+                pd.to_numeric(logs_df["request_id"], errors="coerce") == _tl_active
+            ]
+            render_request_timeline(
+                _tl_logs,
+                title=f"Заявка № {_tl_active} — усі події",
+                with_table_expander=False,
+            )
+    st.markdown('</div>', unsafe_allow_html=True)
 
-st.markdown('</div>', unsafe_allow_html=True)
+    show_notifications = st.toggle(
+        "Показати email-сповіщення",
+        value=False,
+        key="journal_show_notifications_v19",
+        help="Увімкніть тільки коли треба перевірити відправлені листи або помилки email."
+    )
+    notifications_export = pd.DataFrame()
+    if show_notifications:
+        st.markdown('<div class="card"><div class="card-title">Email-сповіщення</div><div class="card-subtitle">Окремий службовий режим, щоб не перевантажувати журнал.</div>', unsafe_allow_html=True)
+        # Виправлення (09.07.2026, п.5): дані сповіщень раніше ніде не
+        # завантажувалися, через що перемикач завершувався помилкою. Тепер
+        # журнал сповіщень читається ЛИШЕ коли перемикач увімкнено.
+        notifications_df = load_notification_log()
+        _notif = notifications_df.copy()
+        if not _notif.empty and "sent_at" in _notif.columns:
+            _notif["sent_at_dt"] = pd.to_datetime(_notif["sent_at"], errors="coerce")
+            _notif = _notif[(_notif["sent_at_dt"].dt.date >= selected_start_date) & (_notif["sent_at_dt"].dt.date <= selected_end_date)]
+        notifications_export = display_notifications_table(_notif)
+        st.markdown('</div>', unsafe_allow_html=True)
 
+    st.markdown('<div class="card"><div class="card-title">Версії заявок</div><div class="card-subtitle">Попередні та повторно подані версії заявок у межах обраного періоду.</div>', unsafe_allow_html=True)
+
+    versions_export = display_versions_table(
+        versions_df,
+        selected_departments=selected_departments,
+        selected_years=selected_years,
+        selected_quarters=selected_quarters,
+        search=search,
+        start_date=selected_start_date,
+        end_date=selected_end_date
+    )
+
+    st.markdown('</div>', unsafe_allow_html=True)
+
+    st.markdown('<div class="card"><div class="card-title">Експорт журналу</div><div class="card-subtitle">Завантаження поточного зрізу журналу, заявок без завершеної модерації, усіх заявок за період і версій.</div>', unsafe_allow_html=True)
+
+    _export_sheets = {
+        "Журнал дій": logs_export,
+        "Не пройшли модерацію": pending_export,
+        "Заявки за період": all_requests_export,
+        "Версії заявок": versions_export,
+    }
+    if not notifications_export.empty:
+        _export_sheets["Email-сповіщення"] = notifications_export
+    excel_file = dataframe_to_excel(_export_sheets)
+
+    ec1, ec2 = st.columns(2)
+    with ec1:
+        st.download_button(
+            "Завантажити журнал і заявки XLSX",
+            data=excel_file,
+            file_name=f"audit_log_requests_{now_kyiv().strftime('%Y%m%d_%H%M')}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+            on_click="ignore",
+        )
+    with ec2:
+        _docx_file = core_exports.dataframes_to_docx_landscape(
+            _export_sheets,
+            title="Журнал дій системи моніторингу",
+            subtitle=f"Період: {format_date_range(selected_start_date, selected_end_date)}",
+        )
+        if _docx_file is not None:
+            st.download_button(
+                "Завантажити журнал DOCX (альбомний)",
+                data=_docx_file,
+                file_name=f"audit_log_requests_{now_kyiv().strftime('%Y%m%d_%H%M')}.docx",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                use_container_width=True,
+                on_click="ignore",
+            )
+        else:
+            st.caption("DOCX-експорт недоступний: перевірте пакет python-docx у requirements.txt.")
+
+    st.markdown('</div>', unsafe_allow_html=True)
+
+
+render_page_content()
 render_footer()

@@ -31,6 +31,7 @@ from core.mio_shared import (
     _int_is_num,
     numeric_percent,
     build_financing_table,
+    OTHER_PLAN, OTHER_FACT, OTHER_PCT, OTHER_ELASTICITY, OTHER_NOTE,
     build_integral_table,
     build_mio_goals_tasks_table,
     build_mio_measures_table,
@@ -2272,9 +2273,9 @@ def load_financing_data():
 
 
 def _fin_bln_cell(val):
-    """Сума у млрд грн (3 знаки) або прочерк."""
-    if isinstance(val, (int, float)):
-        txt = f"{val:.3f}".rstrip("0").rstrip(".").replace(".", ",")
+    """Сума у млрд грн або позначка відсутнього значення."""
+    if numeric_percent(val) is not None:
+        txt = f"{val:.8f}".rstrip("0").rstrip(".").replace(".", ",")
         return f'<td class="m-fact" style="text-align:right;font-variant-numeric:tabular-nums;">{txt}</td>'
     return '<td class="m-fact m-empty" style="text-align:right;">·</td>'
 
@@ -2288,7 +2289,7 @@ def _fin_text_cell(val, align="left"):
 
 def _fin_pct_cell(val):
     """Відсоток фінансового виконання — прогрес-бар (формат «0%»)."""
-    if isinstance(val, (int, float)):
+    if numeric_percent(val) is not None:
         if val >= 100:
             cls = "done"
         elif val >= 75:
@@ -2316,7 +2317,7 @@ def _fin_elast_cell(val):
     Колір: ~1 — збалансовано (зелений), >1 — витрат більше за результат
     (жовтий/червоний), <1 — результат випереджає витрати (синій).
     """
-    if not isinstance(val, (int, float)):
+    if numeric_percent(val) is None:
         return '<td class="m-st"><span class="m-empty" title="Недостатньо даних (немає фін. виконання або стан = 0)">·</span></td>'
     if 0.9 <= val <= 1.1:
         cls = "done"
@@ -2339,16 +2340,23 @@ def _build_financing_table_html(df):
       <thead>
         <tr class="grp">
           <th class="m-anchor sticky-h" rowspan="2">Захід</th>
-          <th rowspan="2">КПКВК</th>
-          <th rowspan="2">Інше джерело<br>фінансування</th>
-          <th colspan="3" class="grp-q">Фінансування</th>
-          <th rowspan="2" class="grp-year">Стан виконання<br>заходу, %</th>
-          <th rowspan="2" class="grp-plan">Коефіцієнт<br>еластичності</th>
+          <th rowspan="2" class="grp-year">Річний стан<br>виконання, %</th>
+          <th colspan="6" class="grp-q">Державний бюджет</th>
+          <th colspan="6" class="grp-plan">МТД та інші джерела фінансування</th>
         </tr>
         <tr class="sub">
+          <th class="sub-s">КПКВК</th>
           <th class="sub-s">План, млрд грн</th>
           <th class="sub-s">Факт, млрд грн</th>
           <th class="sub-s">% виконання</th>
+          <th class="sub-s">Еластичність</th>
+          <th class="sub-s">Примітка до плану</th>
+          <th class="sub-s">Джерело фінансування</th>
+          <th class="sub-s">План, млрд грн</th>
+          <th class="sub-s">Факт, млрд грн</th>
+          <th class="sub-s">% виконання</th>
+          <th class="sub-s">Еластичність</th>
+          <th class="sub-s">Примітка до плану</th>
         </tr>
       </thead>
       <tbody>
@@ -2357,13 +2365,19 @@ def _build_financing_table_html(df):
     for _, r in df.iterrows():
         cells = (
             _measure_anchor_html(r)
+            + _fin_state_cell(r["Стан виконання заходу, %"])
             + _fin_text_cell(r["КПКВК"], align="center")
-            + _fin_text_cell(r["Інше джерело фінансування"])
             + _fin_bln_cell(r["План, млрд грн"])
             + _fin_bln_cell(r["Факт, млрд грн"])
             + _fin_pct_cell(r["% виконання"])
-            + _fin_state_cell(r["Стан виконання заходу, %"])
             + _fin_elast_cell(r["Коефіцієнт еластичності"])
+            + _fin_text_cell(r["Держбюджет · Примітка до плану"])
+            + _fin_text_cell(r["Інше джерело фінансування"])
+            + _fin_bln_cell(r[OTHER_PLAN])
+            + _fin_bln_cell(r[OTHER_FACT])
+            + _fin_pct_cell(r[OTHER_PCT])
+            + _fin_elast_cell(r[OTHER_ELASTICITY])
+            + _fin_text_cell(r[OTHER_NOTE])
         )
         rows.append(f"<tr>{cells}</tr>")
     tail = "</tbody></table></div>"
@@ -2381,48 +2395,27 @@ def _render_financing_year(strat_df, monitoring_df, fin_index, year):
         )
         return
 
-    has_plan = df_full["План, млрд грн"].notna().any()
-    has_fact = df_full["Факт, млрд грн"].notna().any()
-    st.caption(
-        f"💰 Показано лише заходи з фінансуванням: {len(df_full)} із {n_measures_all}. "
-        "Заходи без бюджету (держбюджет або інше джерело) приховано."
-    )
-
-    # ── KPI ──
-    n_total = len(df_full)
-    plan_sum, fact_sum, fin_pct_total = summarize_financing(df_full)
-    elast_vals = [v for v in df_full["Коефіцієнт еластичності"] if isinstance(v, (int, float))]
-    elast_avg = sum(elast_vals) / len(elast_vals) if elast_vals else None
-
-    kpis = "".join([
-        kpi_card("Усього заходів", n_total, "gray"),
-        kpi_card("План, млрд грн", f"{plan_sum:.2f}".replace(".", ",") if plan_sum is not None else "—", "blue"),
-        kpi_card("Факт, млрд грн", f"{fact_sum:.2f}".replace(".", ",") if fact_sum is not None else "—", "green"),
-        kpi_card("% виконання (фін.)",
-                 f"{fin_pct_total:.2f}%".replace(".", ",") if fin_pct_total is not None else "—",
-                 "yellow"),
-        kpi_card("Сер. коеф. еластичності",
-                 f"{elast_avg:.2f}".replace(".", ",") if elast_avg is not None else "—",
-                 "gray"),
-    ])
-    st.markdown(
-        f'<div class="kpi-grid" style="grid-template-columns:repeat(5,1fr);">{kpis}</div>',
-        unsafe_allow_html=True
-    )
-
-    if not has_fact:
-        st.warning(
-            "⚠️ Фактичних бюджетних значень не знайдено. План, КПКВК і стан виконання "
-            "вже відображаються (з даних app), але **% виконання** та **К еластичності** "
-            "не рахуються без факту. Додайте файл **«БП під моніторинг СП.xlsx»** поряд "
-            "із застосунком. Очікувані колонки (довгий формат): `Код заходу`, `Рік`, "
-            "`Факт (млрд грн)`; або широкий формат: `Код заходу`, `Факт 2026`, "
-            "`Факт 2027`, `Факт 2028`, `Факт 2029`."
+    n_total = df_full["Захід"].nunique()
+    st.caption(f"Заходів із фінансуванням за {year} рік — {n_total} із {n_measures_all}.")
+    for label, is_other, elasticity_col in (
+        ("Державний бюджет", False, "Коефіцієнт еластичності"),
+        ("МТД та інші джерела", True, OTHER_ELASTICITY),
+    ):
+        plan, fact, percentage = summarize_financing(df_full, other=is_other)
+        mean = pd.to_numeric(df_full[elasticity_col], errors="coerce").mean()
+        values = [(plan, "План, млрд грн", "blue"), (fact, "Факт, млрд грн", "green"),
+                  (percentage, "% фінансового виконання", "yellow"),
+                  (mean, "Сер. коеф. еластичності", "gray")]
+        cards = "".join(
+            kpi_card(title, f"{value:.4f}".rstrip("0").rstrip(".").replace(".", ",") if pd.notna(value) else "—", color)
+            for value, title, color in values
         )
-    elif not has_plan:
-        st.info(
-            "Планові бюджетні значення відсутні у фінансовому блоці стратегічної матриці."
-        )
+        st.markdown(f"**{label}**")
+        st.markdown(f'<div class="kpi-grid" style="grid-template-columns:repeat(4,1fr);">{cards}</div>',
+                    unsafe_allow_html=True)
+
+    if not df_full[["Факт, млрд грн", OTHER_FACT]].notna().any().any():
+        st.info(f"Фактичні суми за {year} рік відсутні.")
 
     # ── Фільтри ──
     goals = ["Усі"] + sorted(
@@ -2437,7 +2430,7 @@ def _render_financing_year(strat_df, monitoring_df, fin_index, year):
         )
     with fcol[1]:
         only_fin = st.checkbox(
-            "Лише з бюджетними даними", value=False, key=f"fin_only_{year}"
+            "Лише з числовими сумами", value=False, key=f"fin_only_{year}"
         )
     with fcol[2]:
         goal_sel = st.selectbox(
@@ -2452,10 +2445,11 @@ def _render_financing_year(strat_df, monitoring_df, fin_index, year):
             df["Захід"].astype(str).str.lower().str.contains(q, regex=False)
             | df["Назва заходу"].astype(str).str.lower().str.contains(q, regex=False)
             | df["КПКВК"].astype(str).str.lower().str.contains(q, regex=False)
+            | df["Інше джерело фінансування"].astype(str).str.lower().str.contains(q, regex=False)
         )
         df = df[mask]
     if only_fin:
-        df = df[df["План, млрд грн"].notna() | df["Факт, млрд грн"].notna()]
+        df = df[df[["План, млрд грн", "Факт, млрд грн", OTHER_PLAN, OTHER_FACT]].notna().any(axis=1)]
     if goal_sel and goal_sel != "Усі":
         df = df[df["Стратегічна ціль"] == goal_sel]
 
@@ -2478,19 +2472,15 @@ def _render_financing_year(strat_df, monitoring_df, fin_index, year):
         st.markdown(_build_financing_table_html(df), unsafe_allow_html=True)
 
     # ── Експорт ──
-    csv = df_full.copy()
-    csv["% виконання"] = csv["% виконання"].map(
-        lambda v: f"{v:.1f}".replace(".", ",") + "%" if isinstance(v, (int, float)) else ""
-    )
-    csv["Стан виконання заходу, %"] = csv["Стан виконання заходу, %"].map(
-        lambda v: f"{v:.1f}".replace(".", ",") + "%" if isinstance(v, (int, float)) else str(v)
-    )
-    csv["Коефіцієнт еластичності"] = csv["Коефіцієнт еластичності"].map(
-        lambda v: f"{v:.2f}".replace(".", ",") if isinstance(v, (int, float)) else ""
-    )
-    csv = csv[["Захід", "Назва заходу", "КПКВК", "Інше джерело фінансування",
-               "План, млрд грн", "Факт, млрд грн", "% виконання",
-               "Стан виконання заходу, %", "Коефіцієнт еластичності"]]
+    csv = df.drop(columns=["Стратегічна ціль", "Завдання", "Індикатор", "Од. виміру"]).copy()
+    for column in ("% виконання", OTHER_PCT, "Стан виконання заходу, %"):
+        csv[column] = csv[column].map(
+            lambda value: f"{value:.1f}".replace(".", ",") + "%" if numeric_percent(value) is not None else value
+        )
+    for column in ("Коефіцієнт еластичності", OTHER_ELASTICITY):
+        csv[column] = csv[column].map(
+            lambda value: f"{value:.2f}".replace(".", ",") if numeric_percent(value) is not None else ""
+        )
     st.download_button(
         f"⬇️ Завантажити фінансування за {year} рік (CSV)",
         data=csv.to_csv(index=False).encode("utf-8-sig"),
@@ -2508,9 +2498,7 @@ def render_mode_financing(strat_df, monitoring_df, years):
     )
     st.markdown(
         "<div style='font-size:13px;color:#61708A;margin-bottom:8px;line-height:1.5;'>"
-        "До кожного року — бюджетний розріз заходів за методикою аркуша "
-        "«МіО Фінансування»: <b>КПКВК</b>, <b>інше джерело фінансування</b>, "
-        "<b>План</b> і <b>Факт</b> у млрд грн. "
+        "План і факт у млрд грн показано за держбюджетом та за МТД й іншими джерелами. "
         "<b>% виконання</b> = Факт ÷ План. "
         "<b>Стан виконання заходу, %</b> — бал виконання заходу за РІК із режиму "
         "«РВ (Заходи)». "

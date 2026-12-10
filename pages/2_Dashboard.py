@@ -15,6 +15,8 @@ from core import dashboard_risk as dashboard_risk_v2
 from core import dashboard_breakdowns as dashboard_breakdowns_v2
 from core import dashboard_filters as dashboard_filters_v2
 from core import dashboard_finance as dashboard_finance_v2
+from core.mio_shared import build_rv_measures_table
+from core.period_locks import exclude_locked_periods
 from core.dashboard_goal_view import render_goal_comparison
 from core.indicator_direction import (
     indicator_binary_figure, indicator_binary_scale, indicator_binary_targets,
@@ -1968,6 +1970,7 @@ if data_source_mode == operational.MODE_OPERATIONAL and not requests_df.empty:
 # Ручні закриття лишаються офіційною частиною обох режимів даних.
 # Один shared resolver додає реальний closeout-факт лише коли валідної
 # materialized заявки немає; статус «Виконано» ніколи не вигадується.
+requests_for_annual_mio = requests_df
 requests_df = append_confirmed_closeout_facts(requests_df, include_incomplete=True)
 
 if requests_df.empty:
@@ -2128,7 +2131,7 @@ def _render_finance_period_panel():
 
 
 
-def _build_dashboard_context(pairs_for_calc):
+def _build_dashboard_context(pairs_for_calc, *, filter_financing=True):
     """Build one Dashboard context with a pre-SSP base portfolio.
 
     All content/source/status filters are applied before the SSP denominator is
@@ -2145,7 +2148,7 @@ def _build_dashboard_context(pairs_for_calc):
         product_types=selected_product_types,
         deputies=selected_deputies,
         sources=selected_sources,
-        financing=selected_financing,
+        financing=selected_financing if filter_financing else None,
         kpkvk=selected_kpkvk,
     )
     if base_filtered_strat is None or base_filtered_strat.empty:
@@ -2360,14 +2363,26 @@ def _finance_amount_text(value, digits=6):
     return text.replace("-", "−")
 
 
-def _prepare_dashboard_finance_measures(active_rows, year):
+def _prepare_dashboard_finance_measures(active_rows, year, *, annual_results=False):
     """UI adapter over ``core.dashboard_finance``; one row per measure/year."""
     if active_rows is None or active_rows.empty or "code" not in active_rows.columns:
         return pd.DataFrame()
     data = active_rows.drop_duplicates(subset=["code"], keep="last").copy()
     finance_index = dashboard_finance_v2.core_finance.load_financing_data()
     data = dashboard_finance_v2.annual_finance_scope(data, int(year), finance_index)
+    if annual_results and not data.empty:
+        mio_requests = append_confirmed_closeout_facts(requests_for_annual_mio, include_incomplete=False)
+        rv = build_rv_measures_table(strat_df, exclude_locked_periods(mio_requests), int(year))
+        annual_scores = rv.set_index("Захід")["Бал · РІК"] if not rv.empty else pd.Series(dtype=object)
+        data["annual_execution_score"] = data["code"].map(annual_scores).map(
+            dashboard_finance_v2.core_finance.annual_score_percent
+        )
     shared_fin = dashboard_finance_v2.build_finance_frame(data, int(year), finance_index)
+    if selected_financing and not shared_fin.empty:
+        selected_sources = set(selected_financing)
+        shared_fin = shared_fin[shared_fin["finance_categories"].map(
+            lambda categories: bool(selected_sources.intersection(categories))
+        )]
     if selected_kpkvk and not shared_fin.empty:
         selected_programs = set(selected_kpkvk)
         raw_by_code = data.set_index("code")["budget_kpkvk"]
@@ -2400,6 +2415,11 @@ def _prepare_dashboard_finance_measures(active_rows, year):
             "_finance_execution_pct": fin.get("financial_execution_pct"),
             "_finance_state_pct": fin.get("execution_score"),
             "_finance_elasticity": fin.get("elasticity"),
+            "_finance_other_plan_bln": fin.get("other_plan_bln"),
+            "_finance_other_fact_bln": fin.get("other_fact_bln"),
+            "_finance_other_pct": fin.get("other_financial_execution_pct"),
+            "_finance_other_elasticity": fin.get("other_elasticity"),
+            "_finance_other_note": fin.get("other_plan_note"),
             "_finance_has_state_budget": dashboard_finance_v2.SOURCE_STATE in categories,
             "_finance_types": categories,
         })
@@ -2430,7 +2450,7 @@ def _finance_group_rows(fin_measures, key):
     return fin_measures.loc[mask].drop_duplicates(subset=["code"], keep="last").copy()
 
 
-def _finance_detail_display(rows, year):
+def _finance_detail_display(rows, year, category=None):
     if rows is None or rows.empty:
         return pd.DataFrame()
     display = pd.DataFrame({
@@ -2439,19 +2459,31 @@ def _finance_detail_display(rows, year):
         "Головний ССП": rows.get("department", ""),
         "Статус виконання": rows.get("status_display", ""),
         "КПКВК": rows.get("_finance_kpkvk", ""),
-        "Інше джерело": rows.get("_finance_other_source", ""),
-        f"План {year}, млрд грн": rows.get("_finance_plan_bln", pd.Series(index=rows.index, dtype=float)).apply(_finance_amount_text),
-        f"Факт {year}, млрд грн": rows.get("_finance_fact_bln", pd.Series(index=rows.index, dtype=float)).apply(_finance_amount_text),
-        "% фінансового виконання": rows.get("_finance_execution_pct", pd.Series(index=rows.index, dtype=float)).apply(
+        f"ДБ · План {year}, млрд грн": rows.get("_finance_plan_bln", pd.Series(index=rows.index, dtype=float)).apply(_finance_amount_text),
+        f"ДБ · Факт {year}, млрд грн": rows.get("_finance_fact_bln", pd.Series(index=rows.index, dtype=float)).apply(_finance_amount_text),
+        "ДБ · % фінансового виконання": rows.get("_finance_execution_pct", pd.Series(index=rows.index, dtype=float)).apply(
             lambda value: f"{float(value):.2f}%" if _finance_numeric(value) is not None else "—"
         ),
         "Стан виконання заходу, %": rows.get("_finance_state_pct", pd.Series(index=rows.index, dtype=object)).apply(
             lambda value: f"{float(value):.2f}%" if _finance_numeric(value) is not None else (clean(value) or "—")
         ),
-        "Коефіцієнт еластичності": rows.get("_finance_elasticity", pd.Series(index=rows.index, dtype=float)).apply(
+        "ДБ · Коефіцієнт еластичності": rows.get("_finance_elasticity", pd.Series(index=rows.index, dtype=float)).apply(
             lambda value: f"{float(value):.4f}" if _finance_numeric(value) is not None else "—"
         ),
     })
+    if category in {"mtd", "other"}:
+        display = display.drop(columns=[col for col in display if col.startswith("ДБ ·") or col == "КПКВК"])
+    if category not in {"state", "budget", "none"}:
+        display["МТД та інші · Джерело"] = rows["_finance_other_source"]
+        display[f"МТД та інші · План {year}, млрд грн"] = rows["_finance_other_plan_bln"].map(_finance_amount_text)
+        display[f"МТД та інші · Факт {year}, млрд грн"] = rows["_finance_other_fact_bln"].map(_finance_amount_text)
+        display["МТД та інші · % фінансового виконання"] = rows["_finance_other_pct"].map(
+            lambda value: f"{value:.2f}%" if _finance_numeric(value) is not None else "—"
+        )
+        display["МТД та інші · Коефіцієнт еластичності"] = rows["_finance_other_elasticity"].map(
+            lambda value: f"{value:.4f}" if _finance_numeric(value) is not None else "—"
+        )
+        display["МТД та інші · Примітка до плану"] = rows["_finance_other_note"]
     return display
 
 
@@ -2751,7 +2783,7 @@ def _build_period_source_overrides(pairs, *, ssp_filter=None):
 def _build_finance_context(finance_year):
     """Annual finance plus latest valid monitoring state inside the selected year."""
     latest_pair = dashboard_periods_v2.latest_reporting_period_in_year(requests_df, int(finance_year))
-    context = _build_dashboard_context([latest_pair]) if latest_pair is not None else None
+    context = _build_dashboard_context([latest_pair], filter_financing=False) if latest_pair is not None else None
     if selected_statuses:
         if context is not None:
             context["finance_reporting_pair"] = latest_pair
@@ -2766,7 +2798,6 @@ def _build_finance_context(finance_year):
         product_types=selected_product_types,
         deputies=selected_deputies,
         sources=selected_sources,
-        financing=selected_financing,
         kpkvk=selected_kpkvk,
     )
     if filtered_strat is None or filtered_strat.empty:
@@ -4149,6 +4180,7 @@ if finance_context is not None:
         fin_measures = _prepare_dashboard_finance_measures(
             active,
             finance_year,
+            annual_results=True,
         )
         fin_total = len(fin_measures)
         fin_db_rows = _finance_group_rows(fin_measures, "state")
@@ -4167,24 +4199,13 @@ if finance_context is not None:
         ).dropna()
         fin_budget_sum = float(fin_budget_values.sum()) if not fin_budget_values.empty else None
         fin_budget_count = len(fin_budget_rows)
-        finance_reporting_pair = finance_context.get("finance_reporting_pair")
-        if finance_reporting_pair is None:
-            finance_year_note = (
-                f"Фінансові план і факт наведено за {finance_year} рік; "
-                "звітний зріз виконання за цей рік ще відсутній, тому стан виконання та еластичність — н/д."
-            )
-        else:
-            _finance_report_year, _finance_report_quarter = finance_reporting_pair
-            finance_year_note = (
-                f"Фінансові план і факт наведено за {finance_year} рік; для порівняння зі станом виконання "
-                f"використано останній доступний звітний зріз цього року — {_finance_report_quarter} квартал."
-            )
+        finance_year_note = f"Фінансові дані за {finance_year} рік. "
 
         st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.markdown('<div class="section-title">💰 Фінансування заходів</div>', unsafe_allow_html=True)
         st.markdown(
-            f'<div class="section-subtitle">{finance_year_note} '
-            'Планові обсяги — зі стратегічної матриці; фактичне освоєння — з єдиного фінансового модуля.</div>',
+            f'<div class="section-subtitle">{finance_year_note}'
+            'Фактичні суми — з фінансового Excel. Еластичність враховує річний бал виконання з МіО.</div>',
             unsafe_allow_html=True,
         )
 
@@ -4234,15 +4255,16 @@ if finance_context is not None:
                 st.info("Заходів у цій категорії за обраними параметрами немає.")
             else:
                 render_dashboard_table(
-                    _finance_detail_display(detail_rows, finance_year),
+                    _finance_detail_display(detail_rows, finance_year, selected_finance_detail),
                     hide_index=True,
                     variant="finance",
                 )
+                amount_prefix = "_finance_other" if selected_finance_detail in {"mtd", "other"} else "_finance"
                 detail_plan_values = pd.to_numeric(
-                    detail_rows["_finance_plan_bln"], errors="coerce"
+                    detail_rows[f"{amount_prefix}_plan_bln"], errors="coerce"
                 ).dropna()
                 detail_fact_values = pd.to_numeric(
-                    detail_rows["_finance_fact_bln"], errors="coerce"
+                    detail_rows[f"{amount_prefix}_fact_bln"], errors="coerce"
                 ).dropna()
                 detail_plan_sum = float(detail_plan_values.sum()) if not detail_plan_values.empty else None
                 detail_fact_sum = float(detail_fact_values.sum()) if not detail_fact_values.empty else None
@@ -4268,11 +4290,12 @@ if finance_context is not None:
 
         fin_col1, fin_col2 = st.columns([1, 1.5])
         with fin_col1:
-            fin_donut_data = pd.DataFrame({
-                "Тип": ["Державний бюджет", "МТД / кошти партнерів", "Небюджетні / інші", "Без фінансування"],
-                "Кількість": [fin_db_count, fin_mtd_count, fin_other_count, fin_no_count],
-            })
-            fin_donut_data = fin_donut_data[fin_donut_data["Кількість"] > 0]
+            fin_donut_data = (fin_measures["_finance_types"]
+                .map(lambda categories: " + ".join(categories))
+                .value_counts()
+                .rename_axis("Тип")
+                .reset_index(name="Кількість")
+            ) if not fin_measures.empty else pd.DataFrame()
             if not fin_donut_data.empty:
                 FIN_COLORS = {
                     "Державний бюджет": "#005BBB",
@@ -4355,21 +4378,23 @@ if finance_context is not None:
 
         st.markdown("<hr class='vis-separator'>", unsafe_allow_html=True)
 
-        elasticity_source = fin_measures.copy()
-        if not elasticity_source.empty:
-            elasticity_source["_elasticity_num"] = pd.to_numeric(
-                elasticity_source["_finance_elasticity"], errors="coerce"
+        elasticity_source = pd.concat([
+            fin_measures.assign(_source=label, _elasticity_num=pd.to_numeric(fin_measures[column], errors="coerce"))
+            for label, column in (
+                ("Держбюджет", "_finance_elasticity"),
+                ("МТД та інші джерела", "_finance_other_elasticity"),
             )
+        ], ignore_index=True) if not fin_measures.empty else fin_measures
+        if not elasticity_source.empty:
             elasticity_source = elasticity_source.dropna(subset=["_elasticity_num"])
         if elasticity_source.empty:
             st.info(
-                "Дані про еластичність з'являться після внесення фактичного освоєння бюджету "
-                "(наразі відсутнє)."
+                "Для розрахунку еластичності потрібні фактичні суми та річний бал виконання."
             )
         else:
             elasticity_by_goal = (
                 elasticity_source
-                .groupby(["goal_code", "strategic_goal"], dropna=False)
+                .groupby(["goal_code", "strategic_goal", "_source"], dropna=False)
                 .agg(
                     Середній_коефіцієнт=("_elasticity_num", "mean"),
                     Заходів=("code", "nunique"),
@@ -4386,12 +4411,12 @@ if finance_context is not None:
                 text=elasticity_by_goal["Середній_коефіцієнт"].apply(lambda value: f"{value:.2f}"),
                 hover_data={"strategic_goal": True, "Заходів": True},
                 labels={
-                    "label": "Стратегічна ціль",
+                    "label": "Стратегічна ціль", "_source": "Джерело",
                     "Середній_коефіцієнт": "Середній коефіцієнт еластичності",
                     "strategic_goal": "Назва стратегічної цілі",
                 },
-                color="Середній_коефіцієнт",
-                color_continuous_scale=["#BFD3F2", "#005BBB"],
+                color="_source", barmode="group",
+                color_discrete_map={"Держбюджет": "#005BBB", "МТД та інші джерела": "#138A78"},
             )
             fig_elasticity.update_traces(textposition="outside", marker_line_width=0)
             fig_elasticity.add_hline(
@@ -4475,12 +4500,13 @@ if finance_context is not None:
         fin_measures = _prepare_dashboard_finance_measures(
             active,
             finance_year,
+            annual_results=True,
         )
         st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.markdown('<div class="section-title">Таблиця заходів: фінансові дані</div>', unsafe_allow_html=True)
         st.markdown(
             f'<div class="section-subtitle">Фінансові відомості за {finance_year} рік; '
-            'план і факт є річними, а стан виконання та еластичність використовують останній доступний звітний зріз цього року.</div>',
+            'стан виконання та еластичність враховують річний бал заходу з МіО.</div>',
             unsafe_allow_html=True,
         )
         financed_table_rows = fin_measures[
@@ -4490,47 +4516,47 @@ if finance_context is not None:
             )
         ].copy() if not fin_measures.empty else pd.DataFrame()
 
+        identifiers = ["Код", "Захід", "Головний ССП", "Статус виконання"]
+        state_columns = [
+            "КПКВК", f"ДБ · План {finance_year}, млрд грн", f"ДБ · Факт {finance_year}, млрд грн",
+            "ДБ · % фінансового виконання", "ДБ · Коефіцієнт еластичності",
+        ]
+        other_columns = [
+            "МТД та інші · Джерело", f"МТД та інші · План {finance_year}, млрд грн",
+            f"МТД та інші · Факт {finance_year}, млрд грн", "МТД та інші · % фінансового виконання",
+            "МТД та інші · Коефіцієнт еластичності", "МТД та інші · Примітка до плану",
+        ]
+        score_column = "Стан виконання заходу, %"
+        finance_display = _finance_detail_display(financed_table_rows, finance_year)
+        if not finance_display.empty:
+            finance_display = finance_display[identifiers + [score_column] + state_columns + other_columns]
+
         render_dashboard_table(
-            _finance_detail_display(financed_table_rows, finance_year),
+            finance_display,
             hide_index=True,
             empty_message="За обраними параметрами заходів із фінансуванням немає.",
             max_cell_height=72,
             table_width="fit-columns",
             column_widths={
-                "Код": 82,
-                "Захід": 220,
-                "Головний ССП": 105,
-                "Статус виконання": 130,
-                "КПКВК": 100,
-                "Інше джерело": 180,
-                f"План {finance_year}, млрд грн": 125,
-                f"Факт {finance_year}, млрд грн": 125,
-                "% фінансового виконання": 135,
-                "Стан виконання заходу, %": 145,
-                "Коефіцієнт еластичності": 135,
+                "Код": 82, "Захід": 220, "Головний ССП": 105,
+                "Статус виконання": 130, score_column: 145,
+                **dict(zip(state_columns, [100, 125, 125, 135, 135])),
+                **dict(zip(other_columns, [180, 125, 125, 135, 135, 220])),
             },
-            scroll_columns={"Захід"},
+            scroll_columns={"Захід", other_columns[-1]},
             variant="finance",
-            metric_columns={"% фінансового виконання": "blue", "Стан виконання заходу, %": "blue"},
+            metric_columns={score_column: "blue", state_columns[3]: "blue", other_columns[3]: "blue"},
             header_alignment="center",
-            column_alignments={
-                "Головний ССП": "center",
-                "КПКВК": "center",
-                "Інше джерело": "center",
-                f"План {finance_year}, млрд грн": "center",
-                f"Факт {finance_year}, млрд грн": "center",
-                "% фінансового виконання": "center",
-                "Стан виконання заходу, %": "center",
-                "Коефіцієнт еластичності": "center",
-            },
+            column_alignments={column: "center" for column in [score_column, *state_columns, *other_columns[1:5]]},
             column_groups={
-                "Ідентифікація": {"columns": ["Код", "Захід", "Головний ССП", "Статус виконання"], "color": "navy"},
-                "Фінансування": {"columns": ["КПКВК", "Інше джерело", f"План {finance_year}, млрд грн", f"Факт {finance_year}, млрд грн", "% фінансового виконання"], "color": "blue"},
-                "Результативність": {"columns": ["Стан виконання заходу, %", "Коефіцієнт еластичності"], "color": "light-blue"},
+                "Ідентифікація": {"columns": identifiers, "color": "navy"},
+                "Результативність": {"columns": [score_column], "color": "light-blue"},
+                "Державний бюджет": {"columns": state_columns, "color": "blue"},
+                "МТД та інші джерела": {"columns": other_columns, "color": "light-blue"},
             },
         )
         st.caption(
-            "План — стратегічні дані за обраний рік; факт — єдиний індекс core.finance."
+            "План — зі стратегічної матриці або фінансового Excel, факт — із фінансового Excel."
         )
         st.markdown("</div>", unsafe_allow_html=True)
 

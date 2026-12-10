@@ -37,6 +37,10 @@ def _helper_namespace(read_excel_sheet=None):
         "PLAN_YEARS": PLAN_YEARS,
     }
     for node in TREE.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "current_user" for target in node.targets
+        ):
+            break
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = []
             if isinstance(node, ast.Assign):
@@ -54,12 +58,6 @@ def _helper_namespace(read_excel_sheet=None):
             continue
         elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
             continue
-        else:
-            # All UI/runtime code starts after helper definitions.
-            if isinstance(node, ast.Assign) and any(
-                isinstance(target, ast.Name) and target.id == "current_user" for target in node.targets
-            ):
-                break
     return ns
 
 

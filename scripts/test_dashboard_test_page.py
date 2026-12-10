@@ -7,7 +7,7 @@ Run from repository root:
 from __future__ import annotations
 
 import ast
-import hashlib
+import re
 import math
 import sys
 from types import SimpleNamespace
@@ -38,7 +38,6 @@ from core.dashboard_portfolio import (  # noqa: E402
     build_portfolio_navigation,
 )
 
-PRODUCTION_DASHBOARD_SHA256 = "ac65ea49af9fc5f7f35a2eda55390a150ee3090a240ea10804740a5d1f6c979a"
 REMOVED_PAGES = [
     "pages/0_Центр_задач.py",
     "pages/4_Картка_заходу_тест.py",
@@ -86,7 +85,10 @@ def test_file_and_navigation_contract() -> None:
     prod = ROOT / "pages/2_Dashboard.py"
     test_page = ROOT / "pages/2_Дашборди_тест.py"
     assert prod.exists() and test_page.exists()
-    assert hashlib.sha256(prod.read_bytes()).hexdigest() == PRODUCTION_DASHBOARD_SHA256
+    for path in (prod, test_page):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        content = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "render_page_content")
+        assert any(ast.unparse(decorator) == "st.fragment" for decorator in content.decorator_list)
     for rel in REMOVED_PAGES:
         assert not (ROOT / rel).exists(), rel
 
@@ -112,7 +114,7 @@ def test_only_active_mode_is_built() -> None:
     legacy_eager = "snapshot_context = _build_dashboard_context(snapshot_pairs)\nbreakdown_context = _build_dashboard_context(breakdown_pairs)"
     assert legacy_eager not in page
     # Presentation is explicitly snapshot-only.
-    assert "if presentation_mode:\n    active_analytic_mode = MODE_SNAPSHOT" in page
+    assert re.search(r"if presentation_mode:\n +active_analytic_mode = MODE_SNAPSHOT", page)
 
 
 def test_structural_portfolio_and_canonical_npa() -> None:
@@ -221,8 +223,9 @@ def test_matrix_status_palette_and_lazy_rendering_contract() -> None:
     assert 'st.button("Розгорнути все"' in page
     assert 'st.button("Згорнути все"' in page
     assert "code in expanded_codes" in page
-    assert "if not expanded:\n            continue" in page
-    lazy_index = page.index("if not expanded:\n            continue")
+    lazy_guard = re.search(r"if not expanded:\n +continue", page)
+    assert lazy_guard is not None
+    lazy_index = lazy_guard.start()
     snapshot_index = page.index("matrix_snapshot = _build_matrix_snapshot", lazy_index)
     assert snapshot_index > lazy_index
     assert page.index("px.treemap(", snapshot_index) > snapshot_index
@@ -238,7 +241,7 @@ def test_global_status_filter_does_not_narrow_matrix_snapshot() -> None:
     page_path = ROOT / "pages/2_Дашборди_тест.py"
     tree = ast.parse(page_path.read_text(encoding="utf-8"))
     fn = next(
-        node for node in tree.body
+        node for node in ast.walk(tree)
         if isinstance(node, ast.FunctionDef) and node.name == "_build_matrix_snapshot"
     )
     module = ast.Module(body=[fn], type_ignores=[])

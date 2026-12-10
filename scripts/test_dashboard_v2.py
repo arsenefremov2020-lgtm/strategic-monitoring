@@ -7,6 +7,7 @@ No Supabase writes are performed.
 from __future__ import annotations
 
 import math
+import re
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -418,8 +419,8 @@ def test_page_integration_contracts():
         assert state_key in dashboard
     assert "dashboard_snapshot_period_form_v1" in dashboard
     assert 'f"dashboard_{section_key}_period_form_v1"' in dashboard
-    assert '_render_period_range_panel(\n        "breakdown"' in dashboard
-    assert '_render_period_range_panel(\n        "dynamics"' in dashboard
+    assert re.search(r'_render_period_range_panel\(\n +"breakdown"', dashboard)
+    assert re.search(r'_render_period_range_panel\(\n +"dynamics"', dashboard)
     assert "dashboard_finance_period_form_v1" in dashboard
     assert dashboard.count('"Застосувати параметри"') >= 3
     assert dashboard.count('"Скинути параметри"') >= 3
@@ -815,7 +816,7 @@ def test_live_ui_data_regressions():
         "_goal_change_label", "_high_risk_groups", "_high_risk_insight_text",
     }
     selected_defs = [
-        node for node in tree.body
+        node for node in ast.walk(tree)
         if isinstance(node, ast.FunctionDef) and node.name in wanted_functions
     ]
 
@@ -1563,7 +1564,7 @@ def test_stage1_correction_missing_data_insight_contract():
     dashboard = dashboard_path.read_text(encoding="utf-8")
     tree = ast.parse(dashboard)
     wanted = {"clean", "get_all_department_values", "explode_departments", "_missing_data_by_department"}
-    defs = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in wanted]
+    defs = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name in wanted]
     from core import dashboard_filters
     env = {"pd": pd, "dashboard_filters_v2": dashboard_filters}
     exec(compile(ast.Module(body=defs, type_ignores=[]), str(dashboard_path), "exec"), env)
@@ -1601,7 +1602,7 @@ def test_indicator_trajectory_uses_fixed_pre_monitoring_anchor_and_no_pace_forec
     tree = ast.parse(dashboard)
     wanted = {"clean", "_trajectory_number", "_geometric_path", "_build_indicator_trajectory"}
     defs = [
-        node for node in tree.body
+        node for node in ast.walk(tree)
         if isinstance(node, ast.FunctionDef) and node.name in wanted
     ]
 

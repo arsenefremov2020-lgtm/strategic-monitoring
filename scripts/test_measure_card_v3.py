@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import ast
+import re
 import math
 import sys
 
@@ -536,7 +537,7 @@ def test_copy_link_and_direct_url_state_contracts():
 
     page = (ROOT / "pages" / "4_Картка_заходу.py").read_text(encoding="utf-8")
     assert 'applied_for_link = st.session_state[CARD_APPLIED_STATE_KEY]' in page
-    assert 'render_copy_card_link(\n        applied_for_link["measure_code"],' in page
+    assert re.search(r'render_copy_card_link\(\n +applied_for_link\["measure_code"\],', page)
     assert 'query_signature != st.session_state.get(CARD_URL_SIGNATURE_KEY, "")' in page
     assert '_set_card_applied_and_draft(' in page
 

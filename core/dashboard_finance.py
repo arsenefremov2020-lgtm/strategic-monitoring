@@ -20,7 +20,7 @@ SOURCE_OTHER = "Небюджетні / інші"
 SOURCE_NONE = "Без фінансування"
 FINANCE_SOURCE_CATEGORIES = [SOURCE_STATE, SOURCE_MTD, SOURCE_OTHER, SOURCE_NONE]
 
-_MTD_KEYWORDS = ("мтд", "міжнарод", "партнер", "донор", "єс", "eu", "мбрр", "світов", "грант", "usaid", "undp", "giz", "kfw", "eib", "ebrd")
+_MTD_KEYWORDS = ("мтд", "міжнарод", "партнер", "донор", "єс", "eu", "мбрр", "світов", "грант", "usaid", "undp", "giz", "kfw", "eib", "ebrd", "bmz", "банк реконструкції")
 _OTHER_KEYWORDS = ("небюдж", "власн", "фонд", "страх", "приват", "кредит", "інш")
 
 
@@ -58,18 +58,7 @@ def load_budget_program_names() -> dict[str, str]:
     return names
 
 
-def matrix_plan_amount(value: Any) -> float | None:
-    """Read numeric lines and optional explanatory parentheticals, preserving ambiguity."""
-    raw_lines = [line.strip() for line in clean(value).splitlines() if line.strip()]
-    if not raw_lines:
-        return None
-    numbers = []
-    for line in raw_lines:
-        match = re.fullmatch(r"([+-]?\d[\d \u00a0]*(?:[.,]\d+)?)\s*(?:\([^()]*\))?", line)
-        if not match:
-            return None
-        numbers.append(float(match[1].replace(" ", "").replace("\u00a0", "").replace(",", ".")))
-    return sum(numbers)
+matrix_plan_amount = core_finance.matrix_plan_amount
 
 
 def _needs_plan_review(raw: Any) -> bool:
@@ -83,14 +72,15 @@ def annual_finance_scope(data: pd.DataFrame, year: int, fin_index: dict) -> pd.D
         end = parse_measure_period(row.get("measure_end_date"), end=True)
         if start is not None and end is not None and start <= year * 10 + 4 and end >= year * 10 + 1:
             return True
-        record = fin_index.get((clean(row.get("code")), str(year)), {})
+        record = core_finance.funding_record(fin_index, clean(row.get("code")), year)
         raw = _matrix_budget(row, year)
-        if _needs_plan_review(raw):
+        other_raw = row.get(f"other_{year}_{'plan' if year == PLAN_YEARS[0] else 'forecast'}")
+        if _needs_plan_review(raw) or core_finance.funding_text(other_raw) or record.get("other", {}).get("plan_note"):
             return True
         return any(matrix_plan_amount(value) is not None for value in (
             raw, row.get(f"other_{year}"),
-            row.get(f"other_{year}_{'plan' if year == PLAN_YEARS[0] else 'forecast'}"),
             record.get("plan_bln"), record.get("fact_bln"),
+            record.get("other", {}).get("plan_bln"), record.get("other", {}).get("fact_bln"),
         ))
 
     return data if data.empty else data[data.apply(included, axis=1)].copy()
@@ -148,7 +138,7 @@ def classify_finance_sources(row: pd.Series | dict[str, Any]) -> list[str]:
     def _has_numeric_or_text(*keys: str) -> bool:
         for key in keys:
             value = row.get(key)
-            if not clean(value):
+            if not core_finance.funding_text(value):
                 continue
             number = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
             if pd.notna(number):
@@ -160,20 +150,21 @@ def classify_finance_sources(row: pd.Series | dict[str, Any]) -> list[str]:
 
     kpkvk = clean(row.get("budget_kpkvk", row.get("kpkvk", "")))
     has_state_plan = _has_numeric_or_text(
-        "plan_bln", "_finance_plan_bln",
+        "plan_bln", "fact_bln", "_finance_plan_bln", "plan_review",
         "budget_2026_approved", "budget_2027_forecast", "budget_2028_forecast", "budget_2029_forecast",
         "budget_2026", "budget_2027", "budget_2028", "budget_2029",
     )
-    if kpkvk or has_state_plan:
+    if core_finance.funding_text(kpkvk) or has_state_plan or matrix_plan_amount(row.get("fact_bln")) == 0:
         categories.append(SOURCE_STATE)
 
     other_raw = clean(row.get("other_source", row.get("_finance_other_source", "")))
     has_other_plan = _has_numeric_or_text(
+        "other_plan_bln", "other_fact_bln", "other_plan_note",
         "other_2026_plan", "other_2027_forecast", "other_2028_forecast", "other_2029_forecast",
         "other_2026", "other_2027", "other_2028", "other_2029",
     )
     other = other_raw.casefold()
-    if other or has_other_plan:
+    if core_finance.funding_text(other) or has_other_plan or matrix_plan_amount(row.get("other_fact_bln")) == 0:
         if other and any(key in other for key in _MTD_KEYWORDS):
             categories.append(SOURCE_MTD)
         else:
@@ -191,19 +182,14 @@ def build_finance_frame(snapshot: pd.DataFrame, year: int, fin_index: dict | Non
     rows = []
     for _, measure in snapshot.drop_duplicates(subset=["code"]).iterrows():
         code = clean(measure.get("code"))
-        record = fin_index.get((code, str(int(year)))) or {}
-        if not record and int(year) == PLAN_YEARS[0]:
-            record = fin_index.get((code, "")) or {}
-        # Strategic-matrix annual plan stays authoritative where present.
-        matrix_plan = _matrix_budget(measure, int(year))
-        matrix_plan_num = matrix_plan_amount(matrix_plan)
-        plan = matrix_plan_num if matrix_plan_num is not None else record.get("plan_bln")
-        fact = record.get("fact_bln")
-        raw_kpkvk = clean(measure.get("budget_kpkvk")) or clean(record.get("kpkvk"))
+        record = core_finance.funding_record(fin_index, code, year)
+        raw_kpkvk, other_source, state, other = core_finance.annual_funding(measure, record, year)
+        plan, fact = state["plan_bln"], state["fact_bln"]
         codes = budget_program_codes(raw_kpkvk, int(year))
         kpkvk = ", ".join(codes) if budget_program_codes(raw_kpkvk) else raw_kpkvk
-        other_source = clean(measure.get("other_source")) or clean(record.get("other_source"))
         financial_pct = core_finance.financial_execution_percent(plan, fact)
+        other_pct = core_finance.financial_execution_percent(other["plan_bln"], other["fact_bln"])
+        score = measure.get("annual_execution_score", measure.get("execution_score"))
         item = {
             "code": code, "name": clean(measure.get("name")),
             "goal_code": clean(measure.get("parent_goal_code", measure.get("goal_code"))),
@@ -212,12 +198,15 @@ def build_finance_frame(snapshot: pd.DataFrame, year: int, fin_index: dict | Non
             "status": clean(measure.get("status")), "kpkvk": kpkvk,
             "budget_kpkvk": kpkvk, "other_source": other_source,
             "plan_bln": plan, "fact_bln": fact,
-            "plan_review": clean(matrix_plan) if matrix_plan_num is None and plan is None and _needs_plan_review(matrix_plan) else "",
+            "plan_review": state["plan_note"] if plan is None else "",
             "financial_execution_pct": financial_pct,
-            "execution_score": measure.get("execution_score"),
-            "elasticity": core_finance.financial_elasticity(financial_pct, measure.get("execution_score")),
+            "execution_score": score,
+            "elasticity": core_finance.financial_elasticity(financial_pct, score),
+            "other_plan_bln": other["plan_bln"], "other_fact_bln": other["fact_bln"],
+            "other_financial_execution_pct": other_pct, "other_plan_note": other["plan_note"],
+            "other_elasticity": core_finance.financial_elasticity(other_pct, score, include_zero=True),
         }
-        item["finance_categories"] = classify_finance_sources(item)
+        item["finance_categories"] = classify_finance_sources({**measure.to_dict(), **item})
         rows.append(item)
     return pd.DataFrame(rows)
 
@@ -231,7 +220,8 @@ def finance_kpis(frame: pd.DataFrame) -> dict[str, Any]:
     total_plan = float(plans.sum(min_count=1)) if plans.notna().any() else None
     total_fact = float(facts.sum(min_count=1)) if facts.notna().any() else None
     source_counts = {category: 0 for category in FINANCE_SOURCE_CATEGORIES}
-    for categories in frame.get("finance_categories", pd.Series(index=frame.index, dtype=object)):
+    unique = frame.drop_duplicates("code") if "code" in frame else frame
+    for categories in unique.get("finance_categories", pd.Series(index=unique.index, dtype=object)):
         for category in categories if isinstance(categories, list) else []:
             if category in source_counts:
                 source_counts[category] += 1

@@ -9,12 +9,18 @@ from __future__ import annotations
 
 import math
 import re
+from numbers import Real
+from pathlib import Path
 from typing import Any
+from zipfile import BadZipFile
 
 import pandas as pd
 
+from core.config import PLAN_YEARS
+
 FIN_FILE_PATH = "БП під моніторинг СП.xlsx"
-FIN_SHEET_CANDIDATES = ["МіО Фінансування", "Фінансування", "БП", "Sheet1", "Аркуш1"]
+OTHER_SHEET = "МТД та інші джерела"
+FIN_SHEET_CANDIDATES = ["МіО Фінансування (Новий)", "МіО Фінансування", "Фінансування", "БП", "Sheet1", "Аркуш1"]
 FIN_CODE_KEYS = [
     "код заходу",
     "код",
@@ -123,93 +129,164 @@ def _fin_year_columns(columns):
     return plan_by_year, fact_by_year
 
 
-def load_financing_data():
-    """
-    Зчитує бюджетні дані заходів із окремого Excel «БП під моніторинг СП.xlsx»
-    у вигляді індексу:
-        {(code, year_str): {kpkvk, other_source, plan_bln, fact_bln}}
+def funding_text(value):
+    text = raw_value(value)
+    return "" if text.casefold() in {"х", "x", "-", "–", "—", "н/д", "н.д."} else text
 
-    Автовизначення довгого/широкого формату. Якщо файлу немає або він
-    нечитабельний — повертає порожній індекс (режим працює, бюджетні
-    колонки — прочерками).
-    """
-    index = {}
-    try:
-        xls = pd.ExcelFile(FIN_FILE_PATH, engine="openpyxl")
-    except Exception:
-        return index  # файл ще не внесено — тиха коректна деградація
 
-    # Вибір аркуша: відомий за назвою, інакше перший.
-    sheet = next((s for s in FIN_SHEET_CANDIDATES if s in xls.sheet_names),
-                 xls.sheet_names[0] if xls.sheet_names else None)
-    if sheet is None:
-        return index
+def _measure_key(code):
+    code = raw_value(code)
+    if re.fullmatch(r"\d+\.\d+\.\d+\.?", code):
+        return code.rstrip(".") + "."
+    return code
 
-    try:
-        df = xls.parse(sheet)
-    except Exception:
-        return index
-    if df is None or df.empty:
-        return index
 
-    cols = list(df.columns)
-    k_code = _fin_match_col(cols, FIN_CODE_KEYS)
-    k_year = _fin_match_col(cols, FIN_YEAR_KEYS)
-    k_kpkvk = _fin_match_col(cols, FIN_KPKVK_KEYS)
-    k_src = _fin_match_col(cols, FIN_SOURCE_KEYS)
-    if not k_code:
-        return index
+def matrix_plan_amount(value: Any) -> float | None:
+    """Read numeric lines and optional explanatory parentheticals, preserving ambiguity."""
+    if isinstance(value, Real):
+        return _form_amount(value)
+    raw_lines = [line.strip() for line in raw_value(value).splitlines() if line.strip()]
+    if not raw_lines:
+        return None
+    numbers = []
+    for line in raw_lines:
+        match = re.fullmatch(r"([+-]?\d[\d \u00a0]*(?:[.,]\d+)?)\s*(?:\([^()]*\))?", line)
+        if not match:
+            return None
+        numbers.append(float(match[1].replace(" ", "").replace("\u00a0", "").replace(",", ".")))
+    total = sum(numbers)
+    return total if math.isfinite(total) else None
 
-    plan_by_year, fact_by_year = _fin_year_columns(cols)
-    wide = (not k_year) and (plan_by_year or fact_by_year)
 
-    if wide:
-        # ── ШИРОКИЙ формат: роки в колонках ──
-        for _, rec in df.iterrows():
-            code = raw_value(rec.get(k_code))
-            if not code:
-                continue
-            kpkvk = raw_value(rec.get(k_kpkvk)) if k_kpkvk else ""
-            src = raw_value(rec.get(k_src)) if k_src else ""
-            years = set(plan_by_year) | set(fact_by_year)
-            for yr in years:
-                plan = parse_number(rec.get(plan_by_year[yr])) if yr in plan_by_year else None
-                fact = parse_number(rec.get(fact_by_year[yr])) if yr in fact_by_year else None
-                index[(code, yr)] = {
-                    "kpkvk": kpkvk, "other_source": src,
-                    "plan_bln": plan, "fact_bln": fact,
+def _form_amount(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, Real):
+        return float(value) if math.isfinite(value) else None
+    text = raw_value(value).replace("−", "-")
+    if not re.fullmatch(r"[+-]?(?:\d+(?:[,.]\d+)?|[,.]\d+)", text):
+        return None
+    number = float(text.replace(",", "."))
+    return number if math.isfinite(number) else None
+
+
+def _read_funding_sheet(xls, sheet):
+    if sheet == "МіО Фінансування (Новий)":
+        layout = xls.parse(sheet, header=None)
+        offsets = {year: 5 + 6 * pos for pos, year in enumerate(PLAN_YEARS)}
+        if len(layout) > 3 and all(
+            offset + 1 < layout.shape[1]
+            and _form_amount(layout.iloc[1, offset]) == year
+            and "факт" in raw_value(layout.iloc[2, offset + 1]).casefold()
+            for year, offset in offsets.items()
+        ):
+            return {
+                (_measure_key(row[2]), str(year)): {
+                    "kpkvk": raw_value(row[4]),
+                    "plan_bln": _form_amount(row[offset]),
+                    "fact_bln": _form_amount(row[offset + 1]),
                 }
-    else:
-        # ── ДОВГИЙ формат: рядок на захід+рік ──
-        k_plan = _fin_match_col(cols, FIN_PLAN_KEYS)
-        k_fact = _fin_match_col(cols, FIN_FACT_KEYS)
-        for _, rec in df.iterrows():
-            code = raw_value(rec.get(k_code))
-            if not code:
-                continue
-            year = raw_value(rec.get(k_year)) if k_year else ""
-            # Рік на кшталт «2026.0» → «2026»
-            ym = re.search(r"(20\d{2})", year)
-            year = ym.group(1) if ym else year
-            index[(code, year)] = {
-                "kpkvk": raw_value(rec.get(k_kpkvk)) if k_kpkvk else "",
-                "other_source": raw_value(rec.get(k_src)) if k_src else "",
-                "plan_bln": parse_number(rec.get(k_plan)) if k_plan else None,
-                "fact_bln": parse_number(rec.get(k_fact)) if k_fact else None,
+                for row in layout.iloc[4:].itertuples(index=False, name=None)
+                if re.fullmatch(r"\d+\.\d+\.\d+\.?", raw_value(row[2]))
+                for year, offset in offsets.items()
+            }
+
+    df = xls.parse(sheet)
+    k_code = _fin_match_col(df.columns, FIN_CODE_KEYS)
+    if df.empty or not k_code:
+        return {}
+    k_year = _fin_match_col(df.columns, FIN_YEAR_KEYS)
+    k_kpkvk = _fin_match_col(df.columns, FIN_KPKVK_KEYS)
+    k_src = _fin_match_col(df.columns, FIN_SOURCE_KEYS)
+    k_notes = _fin_match_col(df.columns, ["примітки до плану"])
+    plan_cols, fact_cols = _fin_year_columns(df.columns)
+    years = sorted(set(plan_cols) | set(fact_cols))
+    wide = not k_year and bool(years)
+    if not wide:
+        k_plan = _fin_match_col(df.columns, FIN_PLAN_KEYS)
+        k_fact = _fin_match_col(df.columns, FIN_FACT_KEYS)
+    index = {}
+    for _, row in df.iterrows():
+        code = _measure_key(row.get(k_code))
+        if not code:
+            continue
+        raw_year = raw_value(row.get(k_year))
+        year_match = re.search(r"20\d{2}", raw_year)
+        row_years = years if wide else [year_match[0] if year_match else raw_year]
+        for year in row_years:
+            notes = raw_value(row.get(k_notes))
+            note = "\n".join(
+                line.removeprefix(f"{year} — ") for line in notes.splitlines()
+                if line.startswith(f"{year} — ")
+            )
+            index[code, year] = {
+                "kpkvk": funding_text(row.get(k_kpkvk)),
+                "other_source": funding_text(row.get(k_src)),
+                "plan_bln": _form_amount(row.get(plan_cols.get(year) if wide else k_plan)),
+                "fact_bln": _form_amount(row.get(fact_cols.get(year) if wide else k_fact)),
+                "plan_note": note,
             }
     return index
 
 
-def _fin_lookup(fin_index, code, year):
-    """Бере бюджетний запис за (код, рік); якщо немає — пробує без року."""
-    return (fin_index.get((code, str(year)))
-            or fin_index.get((code, ""))
-            or {})
+def load_financing_data(path: str | Path | None = None):
+    """Load one budget and one nonbudget record per measure and year."""
+    try:
+        with pd.ExcelFile(FIN_FILE_PATH if path is None else path, engine="openpyxl") as xls:
+            budget_sheet = next(
+                (sheet for sheet in FIN_SHEET_CANDIDATES if sheet in xls.sheet_names),
+                next((sheet for sheet in xls.sheet_names if sheet != OTHER_SHEET), None),
+            )
+            index = _read_funding_sheet(xls, budget_sheet) if budget_sheet else {}
+            if OTHER_SHEET in xls.sheet_names:
+                for key, record in _read_funding_sheet(xls, OTHER_SHEET).items():
+                    index.setdefault(key, {})["other"] = record
+            return index
+    except (OSError, ValueError, KeyError, BadZipFile):
+        return {}
+
+
+def funding_record(fin_index, code, year):
+    """An undated legacy record belongs to the initial reporting year only."""
+    code = _measure_key(code)
+    if int(year) == PLAN_YEARS[0]:
+        return fin_index.get((code, str(year))) or fin_index.get((code, ""), {})
+    return fin_index.get((code, str(year)), {})
+
+
+def annual_funding(measure, record, year):
+    """Resolve both funding sources without treating source notes as amounts."""
+    initial_year = year == PLAN_YEARS[0]
+    state_suffix = "approved" if initial_year else "forecast"
+    other_suffix = "plan" if initial_year else "forecast"
+    state_raw = next((funding_text(measure.get(key)) for key in (
+        f"budget_{year}_{state_suffix}", f"budget_{year}", f"fin_plan_{year}",
+    ) if funding_text(measure.get(key))), "")
+    other_raw = next((funding_text(measure.get(key)) for key in (
+        f"other_{year}_{other_suffix}", f"other_{year}",
+    ) if funding_text(measure.get(key))), "")
+    other_record = record.get("other", {})
+    kpkvk = (funding_text(measure.get("budget_kpkvk")) or funding_text(measure.get("kpkvk"))
+             or funding_text(record.get("kpkvk")))
+    other_source = (funding_text(measure.get("other_source")) or funding_text(measure.get("fin_other_source"))
+                    or funding_text(other_record.get("other_source")) or funding_text(record.get("other_source")))
+    state_plan, other_plan = matrix_plan_amount(state_raw), matrix_plan_amount(other_raw)
+    state = {
+        "plan_bln": record.get("plan_bln") if state_plan is None else state_plan,
+        "fact_bln": record.get("fact_bln"),
+        "plan_note": record.get("plan_note") or (state_raw if state_plan is None else ""),
+    }
+    other = {
+        "plan_bln": other_record.get("plan_bln") if other_plan is None else other_plan,
+        "fact_bln": other_record.get("fact_bln"),
+        "plan_note": other_record.get("plan_note") or (other_raw if other_plan is None else ""),
+    }
+    return kpkvk, other_source, state, other
 
 
 def financial_execution_percent(plan_bln, fact_bln):
-    """% фінансового виконання = факт / план × 100; інакше ``None``."""
-    if plan_bln not in (None, 0) and fact_bln is not None:
+    """% фінансового виконання = факт / план × 100."""
+    if plan_bln is not None and plan_bln > 0 and fact_bln is not None:
         return fact_bln / plan_bln * 100.0
     return None
 
@@ -221,13 +298,11 @@ def annual_score_percent(annual_score):
     return annual_score
 
 
-def financial_elasticity(financial_execution_pct, state_execution_pct):
-    """Коефіцієнт еластичності з тією самою IFERROR-логікою моделі МіО."""
-    if (
-        financial_execution_pct not in (None, 0, 0.0)
-        and isinstance(state_execution_pct, (int, float))
-        and state_execution_pct not in (0, 0.0)
-    ):
+def financial_elasticity(financial_execution_pct, state_execution_pct, *, include_zero=False):
+    """Compare finance with annual completion, preserving the legacy budget rule."""
+    if (financial_execution_pct is not None and (include_zero or financial_execution_pct != 0)
+            and isinstance(state_execution_pct, (int, float))
+            and math.isfinite(state_execution_pct) and state_execution_pct > 0):
         return financial_execution_pct / state_execution_pct
     return None
 
@@ -236,9 +311,8 @@ def calculate_financial_metrics(plan_bln, fact_bln, annual_score):
     """Повертає фінансове виконання, стан виконання та еластичність заходу."""
     financial_execution_pct = financial_execution_percent(plan_bln, fact_bln)
     state_execution_pct = annual_score_percent(annual_score)
-    elasticity = financial_elasticity(financial_execution_pct, state_execution_pct)
     return {
         "financial_execution_pct": financial_execution_pct,
         "state_execution_pct": state_execution_pct,
-        "elasticity": elasticity,
+        "elasticity": financial_elasticity(financial_execution_pct, state_execution_pct),
     }

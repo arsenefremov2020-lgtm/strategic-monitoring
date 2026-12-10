@@ -8,6 +8,7 @@ from typing import Any
 
 import pandas as pd
 
+from core import finance
 from core.config import PLAN_YEARS
 from core.periods import parse_period, period_number, quarter_key
 from core.text_utils import names_match, normalize_name
@@ -909,172 +910,65 @@ def build_integral_table(strat_df, monitoring_df, *, indicators=None, hierarchy_
     return rows_df, goals_df
 
 
-FIN_SHEET_CANDIDATES = ["МіО Фінансування (Новий)", "МіО Фінансування", "Фінансування", "БП", "Sheet1", "Аркуш1"]
-
-
-FIN_CODE_KEYS   = ["код заходу", "код", "захід", "strat_code", "measure_code", "code", "кпкв код"]
-
-
-FIN_YEAR_KEYS   = ["рік", "year", "звітний рік"]
-
-
-FIN_KPKVK_KEYS  = ["кпквк", "kpkvk", "kpkv", "код кпквк", "бюджетна програма"]
-
-
-FIN_SOURCE_KEYS = ["інше джерело фінансування", "інше джерело", "джерело фінансування",
-                   "other_source", "fin_source", "джерело"]
-
-
-FIN_PLAN_KEYS   = ["план (млрд грн)", "план, млрд грн", "план млрд грн", "план млрд",
-                   "план", "plan", "fin_plan", "fin_plan_bln"]
-
-
-FIN_FACT_KEYS   = ["факт (млрд грн)", "факт, млрд грн", "факт млрд грн", "факт млрд",
-                   "факт", "fact", "fin_fact", "fin_fact_bln"]
-
-
-def _fin_norm_header(value):
-    """Нормалізує заголовок колонки: нижній регістр, без зайвих пробілів/переносів."""
-    t = raw_value(value).lower().replace("\n", " ").replace("\xa0", " ")
-    t = re.sub(r"\s+", " ", t).strip()
-    return t
-
-
-def _fin_match_col(columns, candidates):
-    """Шукає колонку, чий нормалізований заголовок збігається/містить кандидата."""
-    norm = {_fin_norm_header(c): c for c in columns}
-    for cand in candidates:                      # точний збіг
-        if cand in norm:
-            return norm[cand]
-    for cand in candidates:                      # частковий збіг (план/факт + рік)
-        for nk, orig in norm.items():
-            if nk.startswith(cand) or cand in nk:
-                return orig
-    return None
-
-
-def _fin_year_columns(columns):
-    """Для широкого формату: знаходить пари (рік → колонка плану/факту)."""
-    plan_by_year, fact_by_year = {}, {}
-    for c in columns:
-        nk = _fin_norm_header(c)
-        m = re.search(r"(20\d{2})", nk)
-        if not m:
-            continue
-        yr = m.group(1)
-        if nk.startswith("план") or "план" in nk:
-            plan_by_year[yr] = c
-        elif nk.startswith("факт") or "факт" in nk:
-            fact_by_year[yr] = c
-    return plan_by_year, fact_by_year
-
-
-def _fin_lookup(fin_index, code, year):
-    """Use only the requested year; an undated legacy file covers the 2026 report."""
-    return fin_index.get((code, str(year))) or (fin_index.get((code, "")) if int(year) == PLAN_YEARS[0] else None) or {}
+OTHER_PLAN = "МТД та інші джерела · План, млрд грн"
+OTHER_FACT = "МТД та інші джерела · Факт, млрд грн"
+OTHER_PCT = "МТД та інші джерела · % виконання"
+OTHER_ELASTICITY = "МТД та інші джерела · Коефіцієнт еластичності"
+OTHER_NOTE = "МТД та інші джерела · Примітка до плану"
 
 
 def build_financing_table(strat_df, monitoring_df, fin_index, year, *, measure_monitoring=None, measure_results=None):
-    """
-    Формує таблицю режиму «МіО Фінансування» за один рік.
-
-    Колонки:
-      Захід (якір: код+назва) · КПКВК · Інше джерело фінансування ·
-      План, млрд грн · Факт, млрд грн · % виконання (фін.) ·
-      Стан виконання заходу, % · Коефіцієнт еластичності.
-    """
+    """One row per measure, with separate amounts and ratios for each source."""
+    year = int(year)
     base = measure_monitoring if measure_monitoring is not None else build_mio_measures_table(strat_df, monitoring_df, year)
     if base.empty:
         return base
 
-    # Стан виконання заходу = «Бал · РІК» з «РВ (Заходи)» (модель: VLOOKUP,
-    # стовпець 7/14/21 для 2026/2027/2028). Бал РІК — частка 0–1 / «х» / «в/а».
     rv = measure_results if measure_results is not None else build_rv_measures_table(
         strat_df, monitoring_df, year, measure_monitoring=base
     )
-    rv_year_by_code = {}
-    if not rv.empty:
-        for _, rr in rv.iterrows():
-            rv_year_by_code[rr["Захід"]] = rr["Бал · РІК"]
-
-    # Плановий бюджет, КПКВК та інше джерело — зі Страт_матриці (дані app):
-    #   Y=КПКВК · Z/AA/AB=план 2026/2027/2028 · AC=інше джерело.
-    plan_col = f"fin_plan_{year}"
-    strat_fin = {}
-    for _, m in strat_df[strat_df["object_type"] == "measure"].iterrows():
-        strat_fin[raw_value(m.get("code"))] = {
-            "kpkvk": raw_value(m.get("kpkvk")),
-            "other_source": raw_value(m.get("fin_other_source")),
-            "plan_bln": parse_number(m.get(plan_col)) if plan_col in m else None,
-        }
+    rv_year_by_code = rv.set_index("Захід")["Бал · РІК"].to_dict() if not rv.empty else {}
+    measures = strat_df.loc[strat_df["object_type"].eq("measure")].set_index("code").to_dict("index")
 
     rows = []
-    for _, r in base.iterrows():
-        code = r["Захід"]
-        sfin = strat_fin.get(code, {})
-        fin = _fin_lookup(fin_index, code, year)   # окремий Excel (факт)
-
-        kpkvk     = sfin.get("kpkvk", "") or fin.get("kpkvk", "")
-        other_src = sfin.get("other_source", "") or fin.get("other_source", "")
-        # План — пріоритетно зі Страт_матриці; якщо немає, з окремого Excel.
-        plan_bln  = sfin.get("plan_bln", None)
-        if plan_bln is None:
-            plan_bln = fin.get("plan_bln", None)
-        # Факт — з окремого Excel «БП під моніторинг СП».
-        fact_bln  = fin.get("fact_bln", None)
-
-        # ── Показуємо ЛИШЕ заходи, що мають фінансування ──
-        # за держбюджетом (КПКВК або плановий обсяг) АБО за іншим джерелом.
-        has_state_budget = bool(kpkvk) or (plan_bln is not None)
-        has_other_source = bool(other_src)
-        if not (has_state_budget or has_other_source or fact_bln is not None):
-            continue  # фінансування немає — захід не відображається
-
-        # % виконання (фін.) = Факт / План (модель: H = G/F). У відсотках (×100).
-        if plan_bln is not None and plan_bln > 0 and fact_bln is not None:
-            fin_pct = fact_bln / plan_bln * 100.0
-        else:
-            fin_pct = None
-
-        # Стан виконання заходу, % = Бал РІК заходу × 100 (частка 0–1 → %).
+    for _, row in base.iterrows():
+        code = row["Захід"]
+        record = finance.funding_record(fin_index, code, year)
+        kpkvk, other_source, state, other = finance.annual_funding(measures.get(code, {}), record, year)
+        if not (kpkvk or other_source or state["plan_note"] or other["plan_note"]
+                or any(data[key] is not None for data in (state, other) for key in ("plan_bln", "fact_bln"))):
+            continue
         rv_year = rv_year_by_code.get(code, "х")
-        if _int_is_num(rv_year):
-            state_pct = rv_year * 100.0
-        else:
-            state_pct = rv_year  # "х" / "в/а"
-
-        # К еластичності = % виконання / стан виконання (модель: J = H/I).
-        # IFERROR(IF(H/I; H/I; ""): порожньо при нульовому факті/стані або помилці.
-        if (fin_pct not in (None, 0, 0.0)
-                and isinstance(state_pct, (int, float)) and state_pct not in (0, 0.0)):
-            elasticity = fin_pct / state_pct
-        else:
-            elasticity = None
-
+        state_pct = finance.annual_score_percent(rv_year) if _int_is_num(rv_year) else rv_year
+        state_fin_pct = finance.financial_execution_percent(state["plan_bln"], state["fact_bln"])
+        other_fin_pct = finance.financial_execution_percent(other["plan_bln"], other["fact_bln"])
         rows.append({
-            "Стратегічна ціль": r["Стратегічна ціль"],
-            "Завдання":         r["Завдання"],
-            "Захід":            code,
-            "Назва заходу":     r["Назва заходу"],
-            "Індикатор":        r["Індикатор"],
-            "Од. виміру":       r["Од. виміру"],
-            "КПКВК":            kpkvk,
-            "Інше джерело фінансування": other_src,
-            "План, млрд грн":   plan_bln,
-            "Факт, млрд грн":   fact_bln,
-            "% виконання":      fin_pct,
+            **{name: row[name] for name in (
+                "Стратегічна ціль", "Завдання", "Захід", "Назва заходу", "Індикатор", "Од. виміру",
+            )},
             "Стан виконання заходу, %": state_pct,
-            "Коефіцієнт еластичності":  elasticity,
+            "КПКВК": kpkvk,
+            "План, млрд грн": state["plan_bln"],
+            "Факт, млрд грн": state["fact_bln"],
+            "% виконання": state_fin_pct,
+            "Коефіцієнт еластичності": finance.financial_elasticity(state_fin_pct, state_pct),
+            "Держбюджет · Примітка до плану": state["plan_note"],
+            "Інше джерело фінансування": other_source,
+            OTHER_PLAN: other["plan_bln"],
+            OTHER_FACT: other["fact_bln"],
+            OTHER_PCT: other_fin_pct,
+            OTHER_ELASTICITY: finance.financial_elasticity(other_fin_pct, state_pct, include_zero=True),
+            OTHER_NOTE: other["plan_note"],
         })
-
     return pd.DataFrame(rows)
 
-def summarize_financing(frame):
+
+def summarize_financing(frame, *, other=False):
     """Keep missing facts distinct and compare plan/fact only on matched rows."""
     if frame.empty:
         return None, None, None
-    plan = pd.to_numeric(frame["План, млрд грн"], errors="coerce")
-    fact = pd.to_numeric(frame["Факт, млрд грн"], errors="coerce")
+    plan = pd.to_numeric(frame[OTHER_PLAN if other else "План, млрд грн"], errors="coerce")
+    fact = pd.to_numeric(frame[OTHER_FACT if other else "Факт, млрд грн"], errors="coerce")
     comparable = plan.gt(0) & fact.notna()
     return (
         float(plan.sum()) if plan.notna().any() else None,
@@ -1083,80 +977,7 @@ def summarize_financing(frame):
     )
 
 
-def load_financing_index(path: str | Path = "БП під моніторинг СП.xlsx") -> dict:
-    """Pure reusable loader for the financing source used by MіO and Analytics."""
-    index: dict = {}
-    try:
-        xls = pd.ExcelFile(path, engine="openpyxl")
-    except Exception:
-        return index
-    sheet = next((s for s in FIN_SHEET_CANDIDATES if s in xls.sheet_names), xls.sheet_names[0] if xls.sheet_names else None)
-    if sheet is None:
-        return index
-    try:
-        with xls:
-            if sheet == "МіО Фінансування (Новий)":
-                layout = xls.parse(sheet, header=None)
-                offsets = {year: 5 + 6 * position for position, year in enumerate(PLAN_YEARS)}
-                if len(layout) > 3 and all(
-                    offset + 1 < layout.shape[1]
-                    and parse_number(layout.iloc[1, offset]) == year
-                    and "факт" in raw_value(layout.iloc[2, offset + 1]).casefold()
-                    for year, offset in offsets.items()
-                ):
-                    for row in layout.iloc[4:].itertuples(index=False, name=None):
-                        code = raw_value(row[2])
-                        if not re.fullmatch(r"\d+\.\d+\.\d+\.?", code):
-                            continue
-                        for year, offset in offsets.items():
-                            index[(code, str(year))] = {
-                                "kpkvk": raw_value(row[4]),
-                                "plan_bln": parse_number(row[offset]),
-                                "fact_bln": parse_number(row[offset + 1]),
-                            }
-                    return index
-            df = xls.parse(sheet)
-    except Exception:
-        return index
-    if df is None or df.empty:
-        return index
-    cols = list(df.columns)
-    k_code = _fin_match_col(cols, FIN_CODE_KEYS)
-    k_year = _fin_match_col(cols, FIN_YEAR_KEYS)
-    k_kpkvk = _fin_match_col(cols, FIN_KPKVK_KEYS)
-    k_src = _fin_match_col(cols, FIN_SOURCE_KEYS)
-    if not k_code:
-        return index
-    plan_by_year, fact_by_year = _fin_year_columns(cols)
-    wide = (not k_year) and (plan_by_year or fact_by_year)
-    if wide:
-        for _, rec in df.iterrows():
-            code = raw_value(rec.get(k_code))
-            if not code:
-                continue
-            kpkvk = raw_value(rec.get(k_kpkvk)) if k_kpkvk else ""
-            src = raw_value(rec.get(k_src)) if k_src else ""
-            for yr in set(plan_by_year) | set(fact_by_year):
-                plan = parse_number(rec.get(plan_by_year[yr])) if yr in plan_by_year else None
-                fact = parse_number(rec.get(fact_by_year[yr])) if yr in fact_by_year else None
-                index[(code, yr)] = {"kpkvk": kpkvk, "other_source": src, "plan_bln": plan, "fact_bln": fact}
-    else:
-        k_plan = _fin_match_col(cols, FIN_PLAN_KEYS)
-        k_fact = _fin_match_col(cols, FIN_FACT_KEYS)
-        for _, rec in df.iterrows():
-            code = raw_value(rec.get(k_code))
-            if not code:
-                continue
-            year = raw_value(rec.get(k_year)) if k_year else ""
-            ym = re.search(r"(20\d{2})", year)
-            year = ym.group(1) if ym else year
-            index[(code, year)] = {
-                "kpkvk": raw_value(rec.get(k_kpkvk)) if k_kpkvk else "",
-                "other_source": raw_value(rec.get(k_src)) if k_src else "",
-                "plan_bln": parse_number(rec.get(k_plan)) if k_plan else None,
-                "fact_bln": parse_number(rec.get(k_fact)) if k_fact else None,
-            }
-    return index
+load_financing_index = finance.load_financing_data
 
 
 def build_mio_analytics(

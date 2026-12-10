@@ -1048,102 +1048,6 @@ def clean_html(html: str) -> str:
     )
 
 
-def latest_indicator_submission(code, indicator_name, fact_year, fact_quarters=None):
-    """Останнє подання конкретного індикатора за ключем код + назва у вибраному році."""
-    if indicator_monitoring_df.empty:
-        return ""
-    code_key, name_key = monitoring_data.indicator_identity_key(code, indicator_name)
-    data = indicator_monitoring_df.copy()
-    data = data[data["strat_code"].astype(str).str.strip() == code_key]
-    if "year" in data.columns:
-        data = data[data["year"].astype(str).str.strip() == str(fact_year).strip()]
-    if fact_quarters and "quarter" in data.columns and not data.empty:
-        wanted_quarters = {quarter_to_roman(value) for value in fact_quarters}
-        data = data[data["quarter"].apply(quarter_to_roman).isin(wanted_quarters)]
-    if name_key and not data.empty:
-        data = data[
-            data["indicator_name"].apply(
-                lambda value: monitoring_data.indicator_identity_key(code_key, value)[1] == name_key
-            )
-        ]
-    if data.empty:
-        return ""
-    data["_submitted_at"] = pd.to_datetime(data.get("submitted_at"), errors="coerce")
-    data = data.sort_values(["_submitted_at", "id"], ascending=[False, False])
-    row = data.iloc[0]
-    value = raw_value(row.get("numeric_value", "")) or raw_value(row.get("value_text", "")) or "—"
-    return core_statuses.legend_badge(
-        core_statuses.get_record_visual_status(row),
-        display_value=value,
-    )
-
-
-def build_indicator_rows(parent_row, child_rows, selected_ssp_indices=None, search_query="", fact_year=None, fact_quarters=None):
-    """Готує індикатори без дублювання першого індикатора Цілі/Завдання.
-
-    Після нормалізації strategic_data перший індикатор існує як окремий
-    goal_indicator/task_indicator record. Для сумісності зі старими даними
-    структурний parent_row додається лише якщо такого індикатора серед дітей
-    справді немає.
-    """
-    selected_ssp_indices = selected_ssp_indices or []
-    rows = []
-    seen_keys = set()
-
-    indicator_cols = [
-        "indicator", "unit", "base_2021", "fact_2024", "fact_2025",
-        "_latest_monitoring", "strategic_target_2028", "strategic_target_2034",
-        "source_global", "source_national", "resp_main", "resp_co_1",
-        "deputy_minister_raw"
-    ]
-
-    def indicator_row_matches_filters(row):
-        if selected_ssp_indices and not row_contains_selected_ssp(row, selected_ssp_indices):
-            return False
-        if raw_value(search_query) and not indicator_row_matches_search(row, search_query):
-            return False
-        return True
-
-    def identity(row):
-        return monitoring_data.indicator_identity_key(
-            row.get("code", ""), row.get("indicator", "")
-        )
-
-    def add_row(row):
-        if not raw_value(row.get("indicator", "")):
-            return
-        if not indicator_row_matches_filters(row):
-            return
-        key = identity(row)
-        if key in seen_keys:
-            return
-        seen_keys.add(key)
-
-        row_for_display = dict(row)
-        row_for_display["_latest_monitoring"] = latest_indicator_submission(
-            row.get("code", ""), row.get("indicator", ""), fact_year, fact_quarters
-        )
-        rows.append([
-            format_indicator_value(row_for_display.get(col, ""), col)
-            for col in indicator_cols
-        ])
-
-    # Синтетичний перший індикатор уже є серед child_rows. Якщо його немає
-    # (наприклад, старий/неперенормалізований DataFrame), parent залишається fallback.
-    child_keys = set()
-    if isinstance(child_rows, pd.DataFrame) and not child_rows.empty:
-        for _, child in child_rows.iterrows():
-            if raw_value(child.get("indicator", "")):
-                child_keys.add(identity(child))
-
-    if raw_value(parent_row.get("indicator", "")) and identity(parent_row) not in child_keys:
-        add_row(parent_row)
-
-    if isinstance(child_rows, pd.DataFrame):
-        for _, child in child_rows.iterrows():
-            add_row(child)
-
-    return rows
 
 def render_indicator_table(rows, fact_year):
     if not rows:
@@ -1413,93 +1317,6 @@ def collapse_all_main():
 # Load data
 # ------------------------------------------------------------
 
-df = load_strat_matrix()
-_all_monitoring_df = load_monitoring()
-# Основна матриця заходів рахується окремо від подань індикаторів.
-monitoring_df = append_confirmed_closeout_facts(monitoring_data.measures_only(_all_monitoring_df))
-indicator_monitoring_df = monitoring_data.indicators_only(_all_monitoring_df)
-quarter_data = build_quarter_data(monitoring_df)
-
-manual_closeouts = load_manual_closeouts()
-for closeout_code, closeout_year, closeout_quarter in manual_closeouts:
-    closeout_key = f"{closeout_year}_{closeout_quarter}"
-    quarter_data.setdefault(closeout_code, {}).setdefault(closeout_key, {"value": "", "visual_status": "", "class": "status-empty"})
-    quarter_data[closeout_code][closeout_key]["manual_closeout"] = True
-    quarter_data[closeout_code][closeout_key]["class"] = (
-        "status-notyet" if is_period_locked(closeout_year, closeout_quarter) else "status-manual-closeout"
-    )
-
-default_state()
-
-if "applied_filters" not in st.session_state:
-    apply_main_filters_form()
-
-all_measures = df[df["object_type"] == "measure"].copy()
-goals = df[df["object_type"] == "goal"].copy()
-tasks_all = df[df["object_type"] == "task"].copy()
-
-# ------------------------------------------------------------
-# Lists for filters
-# ------------------------------------------------------------
-
-@st.cache_data
-def build_all_ssp_indices(df):
-    return sorted(
-        {
-            index
-            for _, row in df.iterrows()
-            for value in [
-                row.get("resp_main", ""),
-                row.get("resp_co_1", ""),
-                row.get("resp_co_2", ""),
-                row.get("department", "")
-            ]
-            for index in split_ssp_values(value)
-        },
-        key=lambda x: int(x) if str(x).isdigit() else 9999
-    )
-
-
-@st.cache_data
-def build_goal_options(goals):
-    return {
-        raw_value(row["code"]): f'{raw_value(row["code"])} {strip_leading_code(row["name"], row["code"])}'
-        for _, row in goals.iterrows()
-    }
-
-
-@st.cache_data
-def build_product_type_options(df):
-    return sorted(
-        [
-            raw_value(value)
-            for value in df["product_type"].dropna().unique()
-            if raw_value(value)
-        ]
-    )
-
-
-all_ssp_indices = build_all_ssp_indices(df)
-
-year_options = list(PLAN_YEARS)
-quarter_options = ["I", "II", "III", "IV"]
-
-status_options = [
-    "Усі заходи стратегічного плану",
-    "Лише погоджені",
-    "Лише на розгляді",
-    "Лише не враховані"
-]
-
-goal_options = build_goal_options(goals)
-
-product_type_options = build_product_type_options(all_measures)
-deputies_for_main = deputy_options(all_measures["deputy_minister_raw"])
-
-
-# ------------------------------------------------------------
-# Header
-# ------------------------------------------------------------
 
 st.markdown('<div class="ua-line"></div>', unsafe_allow_html=True)
 
@@ -1562,60 +1379,251 @@ st.markdown(
 # Current monitoring status
 # ------------------------------------------------------------
 
-total_measures = len(all_measures)
-if not monitoring_df.empty:
-    monitoring_df = monitoring_df[monitoring_df["strat_code"].map(raw_value).isin(all_measures["code"])]
 
-submitted_count = unique_measure_count(monitoring_df)
-
-_monitoring_visual = monitoring_df.copy()
-if not _monitoring_visual.empty:
-    _monitoring_visual["_visual_status"] = _monitoring_visual.apply(get_record_visual_status, axis=1)
-
-reviewed_count = unique_measure_count(
-    _monitoring_visual,
-    lambda x: x["_visual_status"].isin(["Погоджено", "На доопрацюванні"])
-)
-
-waiting_count = unique_measure_count(
-    _monitoring_visual,
-    lambda x: x["_visual_status"] == "На розгляді"
-)
-
-returned_count = unique_measure_count(
-    _monitoring_visual,
-    lambda x: x["_visual_status"] == "На доопрацюванні"
-)
-
-approved_count = unique_measure_count(
-    _monitoring_visual,
-    lambda x: x["_visual_status"] == "Погоджено"
-)
-
-current_state_cards = "".join([
-    make_summary_card("Заходів усього", total_measures),
-    make_summary_card("Поданих відомостей за заходами", submitted_count),
-    make_summary_card("Розглянуто", reviewed_count),
-    make_summary_card("Очікує розгляду", waiting_count),
-    make_summary_card("Повернуто на доопрацювання", returned_count),
-    make_summary_card("Погоджено", approved_count)
-])
-
-st.markdown(
-    f'<div class="summary-box">'
-    f'<div class="summary-title">Поточний стан моніторингу Стратегічного плану</div>'
-    f'<div class="summary-grid">{current_state_cards}</div>'
-    f'</div>',
-    unsafe_allow_html=True
-)
+@st.fragment
+def render_page_content():
+    df = load_strat_matrix()
+    _all_monitoring_df = load_monitoring()
+    # Основна матриця заходів рахується окремо від подань індикаторів.
+    monitoring_df = append_confirmed_closeout_facts(monitoring_data.measures_only(_all_monitoring_df))
+    indicator_monitoring_df = monitoring_data.indicators_only(_all_monitoring_df)
 
 
-# ------------------------------------------------------------
-# User guide
-# ------------------------------------------------------------
+    def latest_indicator_submission(code, indicator_name, fact_year, fact_quarters=None):
+        """Останнє подання конкретного індикатора за ключем код + назва у вибраному році."""
+        if indicator_monitoring_df.empty:
+            return ""
+        code_key, name_key = monitoring_data.indicator_identity_key(code, indicator_name)
+        data = indicator_monitoring_df.copy()
+        data = data[data["strat_code"].astype(str).str.strip() == code_key]
+        if "year" in data.columns:
+            data = data[data["year"].astype(str).str.strip() == str(fact_year).strip()]
+        if fact_quarters and "quarter" in data.columns and not data.empty:
+            wanted_quarters = {quarter_to_roman(value) for value in fact_quarters}
+            data = data[data["quarter"].apply(quarter_to_roman).isin(wanted_quarters)]
+        if name_key and not data.empty:
+            data = data[
+                data["indicator_name"].apply(
+                    lambda value: monitoring_data.indicator_identity_key(code_key, value)[1] == name_key
+                )
+            ]
+        if data.empty:
+            return ""
+        data["_submitted_at"] = pd.to_datetime(data.get("submitted_at"), errors="coerce")
+        data = data.sort_values(["_submitted_at", "id"], ascending=[False, False])
+        row = data.iloc[0]
+        value = raw_value(row.get("numeric_value", "")) or raw_value(row.get("value_text", "")) or "—"
+        return core_statuses.legend_badge(
+            core_statuses.get_record_visual_status(row),
+            display_value=value,
+        )
 
-st.markdown(
+
+    def build_indicator_rows(parent_row, child_rows, selected_ssp_indices=None, search_query="", fact_year=None, fact_quarters=None):
+        """Готує індикатори без дублювання першого індикатора Цілі/Завдання.
+
+    Після нормалізації strategic_data перший індикатор існує як окремий
+    goal_indicator/task_indicator record. Для сумісності зі старими даними
+    структурний parent_row додається лише якщо такого індикатора серед дітей
+    справді немає.
     """
+        selected_ssp_indices = selected_ssp_indices or []
+        rows = []
+        seen_keys = set()
+
+        indicator_cols = [
+            "indicator", "unit", "base_2021", "fact_2024", "fact_2025",
+            "_latest_monitoring", "strategic_target_2028", "strategic_target_2034",
+            "source_global", "source_national", "resp_main", "resp_co_1",
+            "deputy_minister_raw"
+        ]
+
+        def indicator_row_matches_filters(row):
+            if selected_ssp_indices and not row_contains_selected_ssp(row, selected_ssp_indices):
+                return False
+            if raw_value(search_query) and not indicator_row_matches_search(row, search_query):
+                return False
+            return True
+
+        def identity(row):
+            return monitoring_data.indicator_identity_key(
+                row.get("code", ""), row.get("indicator", "")
+            )
+
+        def add_row(row):
+            if not raw_value(row.get("indicator", "")):
+                return
+            if not indicator_row_matches_filters(row):
+                return
+            key = identity(row)
+            if key in seen_keys:
+                return
+            seen_keys.add(key)
+
+            row_for_display = dict(row)
+            row_for_display["_latest_monitoring"] = latest_indicator_submission(
+                row.get("code", ""), row.get("indicator", ""), fact_year, fact_quarters
+            )
+            rows.append([
+                format_indicator_value(row_for_display.get(col, ""), col)
+                for col in indicator_cols
+            ])
+
+        # Синтетичний перший індикатор уже є серед child_rows. Якщо його немає
+        # (наприклад, старий/неперенормалізований DataFrame), parent залишається fallback.
+        child_keys = set()
+        if isinstance(child_rows, pd.DataFrame) and not child_rows.empty:
+            for _, child in child_rows.iterrows():
+                if raw_value(child.get("indicator", "")):
+                    child_keys.add(identity(child))
+
+        if raw_value(parent_row.get("indicator", "")) and identity(parent_row) not in child_keys:
+            add_row(parent_row)
+
+        if isinstance(child_rows, pd.DataFrame):
+            for _, child in child_rows.iterrows():
+                add_row(child)
+
+        return rows
+
+
+    quarter_data = build_quarter_data(monitoring_df)
+
+    manual_closeouts = load_manual_closeouts()
+    for closeout_code, closeout_year, closeout_quarter in manual_closeouts:
+        closeout_key = f"{closeout_year}_{closeout_quarter}"
+        quarter_data.setdefault(closeout_code, {}).setdefault(closeout_key, {"value": "", "visual_status": "", "class": "status-empty"})
+        quarter_data[closeout_code][closeout_key]["manual_closeout"] = True
+        quarter_data[closeout_code][closeout_key]["class"] = (
+            "status-notyet" if is_period_locked(closeout_year, closeout_quarter) else "status-manual-closeout"
+        )
+
+    default_state()
+
+    if "applied_filters" not in st.session_state:
+        apply_main_filters_form()
+
+    all_measures = df[df["object_type"] == "measure"].copy()
+    goals = df[df["object_type"] == "goal"].copy()
+    tasks_all = df[df["object_type"] == "task"].copy()
+
+    # ------------------------------------------------------------
+    # Lists for filters
+    # ------------------------------------------------------------
+
+    @st.cache_data
+    def build_all_ssp_indices(df):
+        return sorted(
+            {
+                index
+                for _, row in df.iterrows()
+                for value in [
+                    row.get("resp_main", ""),
+                    row.get("resp_co_1", ""),
+                    row.get("resp_co_2", ""),
+                    row.get("department", "")
+                ]
+                for index in split_ssp_values(value)
+            },
+            key=lambda x: int(x) if str(x).isdigit() else 9999
+        )
+
+
+    @st.cache_data
+    def build_goal_options(goals):
+        return {
+            raw_value(row["code"]): f'{raw_value(row["code"])} {strip_leading_code(row["name"], row["code"])}'
+            for _, row in goals.iterrows()
+        }
+
+
+    @st.cache_data
+    def build_product_type_options(df):
+        return sorted(
+            [
+                raw_value(value)
+                for value in df["product_type"].dropna().unique()
+                if raw_value(value)
+            ]
+        )
+
+
+    all_ssp_indices = build_all_ssp_indices(df)
+
+    year_options = list(PLAN_YEARS)
+    quarter_options = ["I", "II", "III", "IV"]
+
+    status_options = [
+        "Усі заходи стратегічного плану",
+        "Лише погоджені",
+        "Лише на розгляді",
+        "Лише не враховані"
+    ]
+
+    goal_options = build_goal_options(goals)
+
+    product_type_options = build_product_type_options(all_measures)
+    deputies_for_main = deputy_options(all_measures["deputy_minister_raw"])
+
+
+    # ------------------------------------------------------------
+    # Header
+    # ------------------------------------------------------------
+
+    total_measures = len(all_measures)
+    if not monitoring_df.empty:
+        monitoring_df = monitoring_df[monitoring_df["strat_code"].map(raw_value).isin(all_measures["code"])]
+
+    submitted_count = unique_measure_count(monitoring_df)
+
+    _monitoring_visual = monitoring_df.copy()
+    if not _monitoring_visual.empty:
+        _monitoring_visual["_visual_status"] = _monitoring_visual.apply(get_record_visual_status, axis=1)
+
+    reviewed_count = unique_measure_count(
+        _monitoring_visual,
+        lambda x: x["_visual_status"].isin(["Погоджено", "На доопрацюванні"])
+    )
+
+    waiting_count = unique_measure_count(
+        _monitoring_visual,
+        lambda x: x["_visual_status"] == "На розгляді"
+    )
+
+    returned_count = unique_measure_count(
+        _monitoring_visual,
+        lambda x: x["_visual_status"] == "На доопрацюванні"
+    )
+
+    approved_count = unique_measure_count(
+        _monitoring_visual,
+        lambda x: x["_visual_status"] == "Погоджено"
+    )
+
+    current_state_cards = "".join([
+        make_summary_card("Заходів усього", total_measures),
+        make_summary_card("Поданих відомостей за заходами", submitted_count),
+        make_summary_card("Розглянуто", reviewed_count),
+        make_summary_card("Очікує розгляду", waiting_count),
+        make_summary_card("Повернуто на доопрацювання", returned_count),
+        make_summary_card("Погоджено", approved_count)
+    ])
+
+    st.markdown(
+        f'<div class="summary-box">'
+        f'<div class="summary-title">Поточний стан моніторингу Стратегічного плану</div>'
+        f'<div class="summary-grid">{current_state_cards}</div>'
+        f'</div>',
+        unsafe_allow_html=True
+    )
+
+
+    # ------------------------------------------------------------
+    # User guide
+    # ------------------------------------------------------------
+
+    st.markdown(
+        """
     <div class="guide-title">Гід користувача</div>
     <div class="info-grid">
         <div class="info-card">
@@ -1638,580 +1646,582 @@ st.markdown(
         </div>
     </div>
     """,
-    unsafe_allow_html=True
-)
-
-
-# ------------------------------------------------------------
-# Filters
-# ------------------------------------------------------------
-
-# Старе значення вилученого режиму не повинно ламати selectbox після rerun.
-if st.session_state.get("status_mode_main") not in status_options:
-    st.session_state["status_mode_main"] = status_options[0]
-
-st.markdown('<div class="filter-title">Параметри відбору (для перегляду)</div>', unsafe_allow_html=True)
-
-with st.form("main_filters_form"):
-    st.markdown(
-        '<div class="filter-subtitle main-filter-subtitle">Основні параметри</div>',
-        unsafe_allow_html=True,
+        unsafe_allow_html=True
     )
-    top_1, top_2, top_3, top_4, top_5 = st.columns([1.35, 1.35, 0.75, 0.75, 1.15])
 
-    _scope_field_locked = (
-        is_scope_lockable_user(current_user)
-        and not is_scope_override_active("app")
+
+    # ------------------------------------------------------------
+    # Filters
+    # ------------------------------------------------------------
+
+    # Старе значення вилученого режиму не повинно ламати selectbox після rerun.
+    if st.session_state.get("status_mode_main") not in status_options:
+        st.session_state["status_mode_main"] = status_options[0]
+
+    st.markdown('<div class="filter-title">Параметри відбору (для перегляду)</div>', unsafe_allow_html=True)
+
+    with st.form("main_filters_form"):
+        st.markdown(
+            '<div class="filter-subtitle main-filter-subtitle">Основні параметри</div>',
+            unsafe_allow_html=True,
+        )
+        top_1, top_2, top_3, top_4, top_5 = st.columns([1.35, 1.35, 0.75, 0.75, 1.15])
+
+        _scope_field_locked = (
+            is_scope_lockable_user(current_user)
+            and not is_scope_override_active("app")
+        )
+        _own_ssp_index = get_user_ssp_index(current_user) if _scope_field_locked else None
+        _ssp_widget_options = list(all_ssp_indices)
+        if _own_ssp_index and _own_ssp_index not in _ssp_widget_options:
+            _ssp_widget_options = [_own_ssp_index, *_ssp_widget_options]
+        if _scope_field_locked:
+            st.session_state["ssp_filter"] = [_own_ssp_index] if _own_ssp_index else []
+
+        with top_1:
+            st.markdown(
+                '<div class="filter-field-label">Індекс самостійного структурного підрозділу</div>',
+                unsafe_allow_html=True,
+            )
+            st.multiselect(
+                "Індекс самостійного структурного підрозділу",
+                _ssp_widget_options,
+                key="ssp_filter",
+                placeholder="Оберіть індекс ССП",
+                label_visibility="collapsed",
+                disabled=_scope_field_locked,
+            )
+
+        with top_2:
+            st.markdown(
+                '<div class="filter-field-label">Заступник Міністра</div>',
+                unsafe_allow_html=True,
+            )
+            st.multiselect(
+                "Заступник Міністра",
+                deputies_for_main,
+                key="selected_deputies_main",
+                placeholder="Усі заступники",
+                label_visibility="collapsed",
+                help="Відбір за розподілом головних ССП між заступниками.",
+            )
+
+        with top_3:
+            st.markdown(
+                '<div class="filter-field-label">Звітний період</div>',
+                unsafe_allow_html=True,
+            )
+            st.multiselect(
+                "Рік",
+                year_options,
+                key="selected_years_main",
+                placeholder="Рік",
+                label_visibility="collapsed",
+            )
+
+        with top_4:
+            st.markdown(
+                '<div class="filter-field-label">&nbsp;</div>',
+                unsafe_allow_html=True,
+            )
+            st.multiselect(
+                "Квартал",
+                quarter_options,
+                key="selected_quarters_main",
+                placeholder="Квартал",
+                label_visibility="collapsed",
+            )
+
+        with top_5:
+            st.markdown(
+                '<div class="filter-field-label">Режим перегляду даних</div>',
+                unsafe_allow_html=True,
+            )
+            st.selectbox(
+                "Режим перегляду даних",
+                status_options,
+                key="status_mode_main",
+                label_visibility="collapsed",
+            )
+
+        with st.container(key="main_additional_parameters"):
+            with st.expander("Додаткові параметри", expanded=False):
+                bottom_1, bottom_2, bottom_3 = st.columns([1.1, 1.0, 1.8])
+
+                with bottom_1:
+                    st.markdown(
+                        '<div class="filter-field-label">Стратегічна ціль</div>',
+                        unsafe_allow_html=True,
+                    )
+                    st.multiselect(
+                        "Стратегічна ціль",
+                        list(goal_options.values()),
+                        key="selected_goal_codes_main",
+                        placeholder="Оберіть стратегічну ціль",
+                        label_visibility="collapsed",
+                    )
+
+                with bottom_2:
+                    st.markdown(
+                        '<div class="filter-field-label">Тип продукту</div>',
+                        unsafe_allow_html=True,
+                    )
+                    st.multiselect(
+                        "Тип продукту",
+                        product_type_options,
+                        key="selected_product_types_main",
+                        placeholder="Оберіть тип продукту",
+                        label_visibility="collapsed",
+                    )
+
+                with bottom_3:
+                    st.markdown(
+                        '<div class="filter-field-label">Додаткові параметри пошуку (код завдання, заходу, ключові слова)</div>',
+                        unsafe_allow_html=True,
+                    )
+                    st.text_input(
+                        "Додаткові параметри пошуку (код завдання, заходу, ключові слова)",
+                        key="search_main",
+                        placeholder="Введіть код, назву або ключове слово",
+                        label_visibility="collapsed",
+                    )
+
+        apply_col, reset_col = st.columns([1, 1])
+        with apply_col:
+            st.form_submit_button(
+                "Застосувати фільтри",
+                use_container_width=True,
+                on_click=apply_main_filters_form,
+            )
+        with reset_col:
+            st.form_submit_button(
+                "Скинути фільтри",
+                use_container_width=True,
+                on_click=reset_main_filters,
+            )
+
+    render_scope_toggle("app", current_user)
+
+
+    # ------------------------------------------------------------
+    # Filter processing (за останньо застосованими параметрами)
+    # ------------------------------------------------------------
+
+    applied = st.session_state.get("applied_filters", {})
+
+    selected_ssp_indices = list(applied.get("ssp_filter") or [])
+
+    # Поле ССП завжди існує. Для ролей, замкнених на власний ССП, воно disabled
+    # до режиму загальної інформації; серверне звуження лишається додатковим
+    # захистом від випадкового послаблення scope через session_state.
+    if is_scope_lockable_user(current_user) and not is_scope_override_active("app"):
+        _own_ssp_index = get_user_ssp_index(current_user)
+        if _own_ssp_index:
+            selected_ssp_indices = [_own_ssp_index]
+
+    selected_years_raw = list(applied.get("selected_years_main") or [])
+    selected_quarters_raw = list(applied.get("selected_quarters_main") or [])
+    selected_status_mode = applied.get(
+        "status_mode_main", "Усі заходи стратегічного плану"
     )
-    _own_ssp_index = get_user_ssp_index(current_user) if _scope_field_locked else None
-    _ssp_widget_options = list(all_ssp_indices)
-    if _own_ssp_index and _own_ssp_index not in _ssp_widget_options:
-        _ssp_widget_options = [_own_ssp_index, *_ssp_widget_options]
-    if _scope_field_locked:
-        st.session_state["ssp_filter"] = [_own_ssp_index] if _own_ssp_index else []
+    if selected_status_mode not in status_options:
+        selected_status_mode = status_options[0]
+    selected_goal_labels = list(applied.get("selected_goal_codes_main") or [])
+    selected_product_types = list(applied.get("selected_product_types_main") or [])
+    selected_deputies = list(applied.get("selected_deputies_main") or [])
+    search_query = applied.get("search_main", "") or ""
 
-    with top_1:
-        st.markdown(
-            '<div class="filter-field-label">Індекс самостійного структурного підрозділу</div>',
-            unsafe_allow_html=True,
-        )
-        st.multiselect(
-            "Індекс самостійного структурного підрозділу",
-            _ssp_widget_options,
-            key="ssp_filter",
-            placeholder="Оберіть індекс ССП",
-            label_visibility="collapsed",
-            disabled=_scope_field_locked,
-        )
+    selected_goal_codes = [
+        code
+        for code, label in goal_options.items()
+        if label in selected_goal_labels
+    ]
 
-    with top_2:
-        st.markdown(
-            '<div class="filter-field-label">Заступник Міністра</div>',
-            unsafe_allow_html=True,
-        )
-        st.multiselect(
-            "Заступник Міністра",
-            deputies_for_main,
-            key="selected_deputies_main",
-            placeholder="Усі заступники",
-            label_visibility="collapsed",
-            help="Відбір за розподілом головних ССП між заступниками.",
-        )
+    # Порожній вибір періоду візуально лишається порожнім, але для вибірки та
+    # розрахунків означає весь поточний рік і всі чотири квартали.
+    _current_year = now_kyiv().year
+    selected_years = [
+        year for year in year_options if year in selected_years_raw
+    ] or [min(max(_current_year, PLAN_YEARS[0]), PLAN_YEARS[-1])]
+    selected_quarters = [
+        quarter for quarter in quarter_options if quarter in selected_quarters_raw
+    ] or list(quarter_options)
+    indicator_fact_year = max(selected_years) if selected_years else _current_year
 
-    with top_3:
-        st.markdown(
-            '<div class="filter-field-label">Звітний період</div>',
-            unsafe_allow_html=True,
-        )
-        st.multiselect(
-            "Рік",
-            year_options,
-            key="selected_years_main",
-            placeholder="Рік",
-            label_visibility="collapsed",
-        )
+    filtered_measures = apply_measure_filters(
+        all_measures,
+        monitoring_df,
+        selected_ssp_indices,
+        selected_years,
+        selected_quarters,
+        selected_status_mode,
+        selected_goal_codes,
+        selected_product_types,
+        selected_deputies,
+        search_query,
+        strat_df=df,
+    )
 
-    with top_4:
-        st.markdown(
-            '<div class="filter-field-label">&nbsp;</div>',
-            unsafe_allow_html=True,
-        )
-        st.multiselect(
-            "Квартал",
-            quarter_options,
-            key="selected_quarters_main",
-            placeholder="Квартал",
-            label_visibility="collapsed",
-        )
+    # Shared execution period for Goal/Task headers. When the user has explicitly
+    # selected periods, use the chronologically latest selected pair; with untouched
+    # empty period widgets, use the system current reporting period rather than
+    # silently treating future quarters of the year as reported.
+    if selected_years_raw or selected_quarters_raw:
+        _home_reporting_period = dashboard_periods_v2.selected_reporting_period(selected_years, selected_quarters)
+    else:
+        _home_reporting_period = dashboard_periods_v2.current_reporting_period(monitoring_df)
+    if _home_reporting_period is None:
+        _home_reporting_period = dashboard_periods_v2.current_reporting_period(monitoring_df)
+    _home_reporting_year, _home_reporting_quarter = _home_reporting_period
+    _home_hierarchy = dashboard_execution_v2.hierarchy_for_period(
+        filtered_measures,
+        monitoring_df,
+        _home_reporting_year,
+        _home_reporting_quarter,
+    )
+    _home_snapshot = _home_hierarchy.get("snapshot", pd.DataFrame())
+    _home_task_scores = _home_hierarchy.get("task_scores", pd.DataFrame())
+    _home_goal_scores = _home_hierarchy.get("goal_scores", pd.DataFrame())
+    _home_task_score_map = {
+        raw_value(row.get("task_code")): row.get("execution")
+        for _, row in _home_task_scores.iterrows()
+    }
+    _home_goal_score_map = {
+        raw_value(row.get("goal_code")): row.get("by_tasks")
+        for _, row in _home_goal_scores.iterrows()
+    }
+    _home_done_count = int(
+        _home_snapshot.get("status_display", pd.Series(index=_home_snapshot.index, dtype=str))
+        .astype(str).eq("Виконано").sum()
+    ) if not _home_snapshot.empty else 0
 
-    with top_5:
-        st.markdown(
-            '<div class="filter-field-label">Режим перегляду даних</div>',
-            unsafe_allow_html=True,
-        )
-        st.selectbox(
-            "Режим перегляду даних",
-            status_options,
-            key="status_mode_main",
-            label_visibility="collapsed",
-        )
-
-    with st.container(key="main_additional_parameters"):
-        with st.expander("Додаткові параметри", expanded=False):
-            bottom_1, bottom_2, bottom_3 = st.columns([1.1, 1.0, 1.8])
-
-            with bottom_1:
-                st.markdown(
-                    '<div class="filter-field-label">Стратегічна ціль</div>',
-                    unsafe_allow_html=True,
-                )
-                st.multiselect(
-                    "Стратегічна ціль",
-                    list(goal_options.values()),
-                    key="selected_goal_codes_main",
-                    placeholder="Оберіть стратегічну ціль",
-                    label_visibility="collapsed",
-                )
-
-            with bottom_2:
-                st.markdown(
-                    '<div class="filter-field-label">Тип продукту</div>',
-                    unsafe_allow_html=True,
-                )
-                st.multiselect(
-                    "Тип продукту",
-                    product_type_options,
-                    key="selected_product_types_main",
-                    placeholder="Оберіть тип продукту",
-                    label_visibility="collapsed",
-                )
-
-            with bottom_3:
-                st.markdown(
-                    '<div class="filter-field-label">Додаткові параметри пошуку (код завдання, заходу, ключові слова)</div>',
-                    unsafe_allow_html=True,
-                )
-                st.text_input(
-                    "Додаткові параметри пошуку (код завдання, заходу, ключові слова)",
-                    key="search_main",
-                    placeholder="Введіть код, назву або ключове слово",
-                    label_visibility="collapsed",
-                )
-
-    apply_col, reset_col = st.columns([1, 1])
-    with apply_col:
-        st.form_submit_button(
-            "Застосувати фільтри",
-            use_container_width=True,
-            on_click=apply_main_filters_form,
-        )
-    with reset_col:
-        st.form_submit_button(
-            "Скинути фільтри",
-            use_container_width=True,
-            on_click=reset_main_filters,
-        )
-
-render_scope_toggle("app", current_user)
-
-
-# ------------------------------------------------------------
-# Filter processing (за останньо застосованими параметрами)
-# ------------------------------------------------------------
-
-applied = st.session_state.get("applied_filters", {})
-
-selected_ssp_indices = list(applied.get("ssp_filter") or [])
-
-# Поле ССП завжди існує. Для ролей, замкнених на власний ССП, воно disabled
-# до режиму загальної інформації; серверне звуження лишається додатковим
-# захистом від випадкового послаблення scope через session_state.
-if is_scope_lockable_user(current_user) and not is_scope_override_active("app"):
-    _own_ssp_index = get_user_ssp_index(current_user)
-    if _own_ssp_index:
-        selected_ssp_indices = [_own_ssp_index]
-
-selected_years_raw = list(applied.get("selected_years_main") or [])
-selected_quarters_raw = list(applied.get("selected_quarters_main") or [])
-selected_status_mode = applied.get(
-    "status_mode_main", "Усі заходи стратегічного плану"
-)
-if selected_status_mode not in status_options:
-    selected_status_mode = status_options[0]
-selected_goal_labels = list(applied.get("selected_goal_codes_main") or [])
-selected_product_types = list(applied.get("selected_product_types_main") or [])
-selected_deputies = list(applied.get("selected_deputies_main") or [])
-search_query = applied.get("search_main", "") or ""
-
-selected_goal_codes = [
-    code
-    for code, label in goal_options.items()
-    if label in selected_goal_labels
-]
-
-# Порожній вибір періоду візуально лишається порожнім, але для вибірки та
-# розрахунків означає весь поточний рік і всі чотири квартали.
-_current_year = now_kyiv().year
-selected_years = [
-    year for year in year_options if year in selected_years_raw
-] or [min(max(_current_year, PLAN_YEARS[0]), PLAN_YEARS[-1])]
-selected_quarters = [
-    quarter for quarter in quarter_options if quarter in selected_quarters_raw
-] or list(quarter_options)
-indicator_fact_year = max(selected_years) if selected_years else _current_year
-
-filtered_measures = apply_measure_filters(
-    all_measures,
-    monitoring_df,
-    selected_ssp_indices,
-    selected_years,
-    selected_quarters,
-    selected_status_mode,
-    selected_goal_codes,
-    selected_product_types,
-    selected_deputies,
-    search_query,
-    strat_df=df,
-)
-
-# Shared execution period for Goal/Task headers. When the user has explicitly
-# selected periods, use the chronologically latest selected pair; with untouched
-# empty period widgets, use the system current reporting period rather than
-# silently treating future quarters of the year as reported.
-if selected_years_raw or selected_quarters_raw:
-    _home_reporting_period = dashboard_periods_v2.selected_reporting_period(selected_years, selected_quarters)
-else:
-    _home_reporting_period = dashboard_periods_v2.current_reporting_period(monitoring_df)
-if _home_reporting_period is None:
-    _home_reporting_period = dashboard_periods_v2.current_reporting_period(monitoring_df)
-_home_reporting_year, _home_reporting_quarter = _home_reporting_period
-_home_hierarchy = dashboard_execution_v2.hierarchy_for_period(
-    filtered_measures,
-    monitoring_df,
-    _home_reporting_year,
-    _home_reporting_quarter,
-)
-_home_snapshot = _home_hierarchy.get("snapshot", pd.DataFrame())
-_home_task_scores = _home_hierarchy.get("task_scores", pd.DataFrame())
-_home_goal_scores = _home_hierarchy.get("goal_scores", pd.DataFrame())
-_home_task_score_map = {
-    raw_value(row.get("task_code")): row.get("execution")
-    for _, row in _home_task_scores.iterrows()
-}
-_home_goal_score_map = {
-    raw_value(row.get("goal_code")): row.get("by_tasks")
-    for _, row in _home_goal_scores.iterrows()
-}
-_home_done_count = int(
-    _home_snapshot.get("status_display", pd.Series(index=_home_snapshot.index, dtype=str))
-    .astype(str).eq("Виконано").sum()
-) if not _home_snapshot.empty else 0
-
-# Індикатори Цілей/Завдань — повноцінна частина ієрархії Головної.
-# Вони фільтруються власними релевантними параметрами (ССП, Ціль, пошук),
-# а measure-only фільтри (статус/тип продукту) не можуть самі по собі
-# «приклеїти» індикатор до ієрархії без хоча б одного відповідного заходу.
-relevant_indicators = df[df["object_type"].isin(["goal_indicator", "task_indicator"])].copy()
-if not relevant_indicators.empty:
-    relevant_indicators = relevant_indicators[
-        relevant_indicators["indicator"].astype(str).str.strip().ne("")
-    ].copy()
-
-    if selected_ssp_indices:
-        relevant_indicators = relevant_indicators[relevant_indicators.apply(
-            lambda row: row_contains_selected_ssp(row, selected_ssp_indices), axis=1
-        )].copy()
-
-    if selected_goal_codes:
+    # Індикатори Цілей/Завдань — повноцінна частина ієрархії Головної.
+    # Вони фільтруються власними релевантними параметрами (ССП, Ціль, пошук),
+    # а measure-only фільтри (статус/тип продукту) не можуть самі по собі
+    # «приклеїти» індикатор до ієрархії без хоча б одного відповідного заходу.
+    relevant_indicators = df[df["object_type"].isin(["goal_indicator", "task_indicator"])].copy()
+    if not relevant_indicators.empty:
         relevant_indicators = relevant_indicators[
-            relevant_indicators["parent_goal_code"].astype(str).str.strip().isin(selected_goal_codes)
+            relevant_indicators["indicator"].astype(str).str.strip().ne("")
         ].copy()
 
-    if raw_value(search_query):
+        if selected_ssp_indices:
+            relevant_indicators = relevant_indicators[relevant_indicators.apply(
+                lambda row: row_contains_selected_ssp(row, selected_ssp_indices), axis=1
+            )].copy()
+
+        if selected_goal_codes:
+            relevant_indicators = relevant_indicators[
+                relevant_indicators["parent_goal_code"].astype(str).str.strip().isin(selected_goal_codes)
+            ].copy()
+
+        if raw_value(search_query):
+            relevant_indicators = relevant_indicators[relevant_indicators.apply(
+                lambda row: indicator_row_matches_search(row, search_query), axis=1
+            )].copy()
+
+    measure_goal_codes = (
+        set(filtered_measures["parent_goal_code"].astype(str).str.strip())
+        if not filtered_measures.empty else set()
+    )
+    measure_task_codes = (
+        set(filtered_measures["parent_task_code"].astype(str).str.strip())
+        if not filtered_measures.empty else set()
+    )
+
+    # Якщо користувач задав фільтр, який має сенс лише для заходів, індикатор
+    # показується тільки всередині тієї частини ієрархії, де після цього фільтра
+    # реально залишилися заходи. Це не дозволяє жодному фільтру обходити інший.
+    _measure_only_filter_active = bool(selected_product_types or selected_deputies) or (
+        selected_status_mode != "Усі заходи стратегічного плану"
+    )
+    if _measure_only_filter_active and not relevant_indicators.empty:
         relevant_indicators = relevant_indicators[relevant_indicators.apply(
-            lambda row: indicator_row_matches_search(row, search_query), axis=1
+            lambda row: (
+                (raw_value(row.get("object_type")) == "goal_indicator"
+                 and raw_value(row.get("parent_goal_code")) in measure_goal_codes)
+                or
+                (raw_value(row.get("object_type")) == "task_indicator"
+                 and raw_value(row.get("parent_task_code")) in measure_task_codes)
+            ),
+            axis=1,
         )].copy()
 
-measure_goal_codes = (
-    set(filtered_measures["parent_goal_code"].astype(str).str.strip())
-    if not filtered_measures.empty else set()
-)
-measure_task_codes = (
-    set(filtered_measures["parent_task_code"].astype(str).str.strip())
-    if not filtered_measures.empty else set()
-)
-
-# Якщо користувач задав фільтр, який має сенс лише для заходів, індикатор
-# показується тільки всередині тієї частини ієрархії, де після цього фільтра
-# реально залишилися заходи. Це не дозволяє жодному фільтру обходити інший.
-_measure_only_filter_active = bool(selected_product_types or selected_deputies) or (
-    selected_status_mode != "Усі заходи стратегічного плану"
-)
-if _measure_only_filter_active and not relevant_indicators.empty:
-    relevant_indicators = relevant_indicators[relevant_indicators.apply(
-        lambda row: (
-            (raw_value(row.get("object_type")) == "goal_indicator"
-             and raw_value(row.get("parent_goal_code")) in measure_goal_codes)
-            or
-            (raw_value(row.get("object_type")) == "task_indicator"
-             and raw_value(row.get("parent_task_code")) in measure_task_codes)
-        ),
-        axis=1,
-    )].copy()
-
-indicator_goal_codes = (
-    set(relevant_indicators["parent_goal_code"].astype(str).str.strip())
-    if not relevant_indicators.empty else set()
-)
-indicator_task_codes = (
-    set(
-        relevant_indicators.loc[
-            relevant_indicators["object_type"] == "task_indicator",
-            "parent_task_code",
-        ].astype(str).str.strip()
+    indicator_goal_codes = (
+        set(relevant_indicators["parent_goal_code"].astype(str).str.strip())
+        if not relevant_indicators.empty else set()
     )
-    if not relevant_indicators.empty else set()
-)
+    indicator_task_codes = (
+        set(
+            relevant_indicators.loc[
+                relevant_indicators["object_type"] == "task_indicator",
+                "parent_task_code",
+            ].astype(str).str.strip()
+        )
+        if not relevant_indicators.empty else set()
+    )
 
-filtered_goal_codes = {code for code in (measure_goal_codes | indicator_goal_codes) if code}
-filtered_task_codes = {code for code in (measure_task_codes | indicator_task_codes) if code}
+    filtered_goal_codes = {code for code in (measure_goal_codes | indicator_goal_codes) if code}
+    filtered_task_codes = {code for code in (measure_task_codes | indicator_task_codes) if code}
 
-visible_goals = goals[
-    goals["code"].astype(str).str.strip().isin(filtered_goal_codes)
-].copy()
-visible_tasks = tasks_all[
-    tasks_all["code"].astype(str).str.strip().isin(filtered_task_codes)
-].copy()
+    visible_goals = goals[
+        goals["code"].astype(str).str.strip().isin(filtered_goal_codes)
+    ].copy()
+    visible_tasks = tasks_all[
+        tasks_all["code"].astype(str).str.strip().isin(filtered_task_codes)
+    ].copy()
 
-done_count = _home_done_count
+    done_count = _home_done_count
 
-approved_filtered = count_filtered_status(filtered_measures, "Погоджено")
-waiting_filtered = count_filtered_status(filtered_measures, "На розгляді")
-not_counted_filtered = count_filtered_status(filtered_measures, "Не враховано")
-risk_count = int(filtered_measures["has_risks"].fillna(False).sum()) if not filtered_measures.empty and "has_risks" in filtered_measures.columns else 0
+    approved_filtered = count_filtered_status(filtered_measures, "Погоджено")
+    waiting_filtered = count_filtered_status(filtered_measures, "На розгляді")
+    not_counted_filtered = count_filtered_status(filtered_measures, "Не враховано")
+    risk_count = int(filtered_measures["has_risks"].fillna(False).sum()) if not filtered_measures.empty and "has_risks" in filtered_measures.columns else 0
 
-search_cards = "".join([
-    make_summary_card("Стратегічних цілей", len(visible_goals)),
-    make_summary_card("Завдань", len(visible_tasks)),
-    make_summary_card("Заходів", len(filtered_measures)),
-    make_summary_card("Виконано", done_count),
-    make_summary_card("Погоджено", approved_filtered),
-    make_summary_card("На розгляді", waiting_filtered),
-    make_summary_card("Не враховано", not_counted_filtered)
-])
+    search_cards = "".join([
+        make_summary_card("Стратегічних цілей", len(visible_goals)),
+        make_summary_card("Завдань", len(visible_tasks)),
+        make_summary_card("Заходів", len(filtered_measures)),
+        make_summary_card("Виконано", done_count),
+        make_summary_card("Погоджено", approved_filtered),
+        make_summary_card("На розгляді", waiting_filtered),
+        make_summary_card("Не враховано", not_counted_filtered)
+    ])
 
-st.markdown(
-    f'<div class="search-result-box">'
-    f'<div class="search-result-title">Результати пошуку</div>'
-    f'<div class="summary-grid-7">{search_cards}</div>'
-    f'</div>',
-    unsafe_allow_html=True
-)
+    st.markdown(
+        f'<div class="search-result-box">'
+        f'<div class="search-result-title">Результати пошуку</div>'
+        f'<div class="summary-grid-7">{search_cards}</div>'
+        f'</div>',
+        unsafe_allow_html=True
+    )
 
-years_label = ", ".join(str(year) for year in selected_years)
-quarters_label = ", ".join(str(q) for q in selected_quarters)
-ssp_label = ", ".join(selected_ssp_indices) if selected_ssp_indices else "Усі"
-deputies_label = ", ".join(selected_deputies) if selected_deputies else "Усі"
+    years_label = ", ".join(str(year) for year in selected_years)
+    quarters_label = ", ".join(str(q) for q in selected_quarters)
+    ssp_label = ", ".join(selected_ssp_indices) if selected_ssp_indices else "Усі"
+    deputies_label = ", ".join(selected_deputies) if selected_deputies else "Усі"
 
-st.caption(
-    f"Рік: {years_label}. "
-    f"Квартал: {quarters_label}. "
-    f"ССП: {ssp_label}. "
-    f"Заступник Міністра: {deputies_label}. "
-    f"Параметри: {selected_status_mode}. "
-    f"Заходів із ризиками: {risk_count}."
-)
-st.caption(
-    f"Розрахунок виконання — станом на {_home_reporting_quarter} квартал "
-    f"{_home_reporting_year} року."
-)
+    st.caption(
+        f"Рік: {years_label}. "
+        f"Квартал: {quarters_label}. "
+        f"ССП: {ssp_label}. "
+        f"Заступник Міністра: {deputies_label}. "
+        f"Параметри: {selected_status_mode}. "
+        f"Заходів із ризиками: {risk_count}."
+    )
+    st.caption(
+        f"Розрахунок виконання — станом на {_home_reporting_quarter} квартал "
+        f"{_home_reporting_year} року."
+    )
 
-# ------------------------------------------------------------
-# Strategic plan view
-# ------------------------------------------------------------
+    # ------------------------------------------------------------
+    # Strategic plan view
+    # ------------------------------------------------------------
 
-st.subheader("Відомості для моніторингу")
+    st.subheader("Відомості для моніторингу")
 
-st.markdown(
-    """
+    st.markdown(
+        """
     <div class="note-box">
         Усі обрані параметри застосовуються одночасно до всієї ієрархії Стратегічного плану: стратегічна ціль → завдання → захід.<br>
         Цілі та завдання відображаються, якщо за поточними параметрами для них є релевантні заходи або індикатори Цілей/Завдань.<br>
         Відсоток виконання розраховується лише за відібраними заходами; індикатори показуються окремими блоками всередині відповідної Цілі/Завдання.
     </div>
     """,
-    unsafe_allow_html=True
-)
-
-if filtered_measures.empty and relevant_indicators.empty:
-    st.warning("За обраними параметрами відбору відомостей не знайдено.")
-    render_footer()
-    st.stop()
-
-# Завжди зберігаємо затверджене ієрархічне відображення через сині expander-блоки.
-# Навіть якщо після фільтрів залишилася лише одна Ціль, плоский режим НЕ вмикається:
-# інакше зникають блоки індикаторів та кнопки «Розгорнути/Згорнути».
-for _, goal in visible_goals.iterrows():
-    goal_code = raw_value(goal["code"])
-    goal_name = strip_leading_code(goal["name"], goal_code)
-
-    goal_filtered_measures = filtered_measures[
-        filtered_measures["parent_goal_code"].astype(str).str.strip() == goal_code
-    ].copy() if not filtered_measures.empty else pd.DataFrame(columns=filtered_measures.columns)
-
-    goal_indicator_children = relevant_indicators[
-        (relevant_indicators["object_type"] == "goal_indicator")
-        & (relevant_indicators["parent_goal_code"].astype(str).str.strip() == goal_code)
-        & (relevant_indicators["parent_task_code"].astype(str).str.strip() == "")
-    ].copy() if not relevant_indicators.empty else pd.DataFrame()
-
-    goal_indicators = build_indicator_rows(
-        goal,
-        goal_indicator_children,
-        selected_ssp_indices,
-        search_query,
-        indicator_fact_year,
-        selected_quarters,
+        unsafe_allow_html=True
     )
 
-    goal_task_codes = (
-        set(goal_filtered_measures["parent_task_code"].astype(str).str.strip())
-        if not goal_filtered_measures.empty else set()
-    )
-    goal_indicator_task_codes = (
-        set(
-            relevant_indicators.loc[
-                (relevant_indicators["object_type"] == "task_indicator")
-                & (relevant_indicators["parent_goal_code"].astype(str).str.strip() == goal_code),
-                "parent_task_code",
-            ].astype(str).str.strip()
+    if filtered_measures.empty and relevant_indicators.empty:
+        st.warning("За обраними параметрами відбору відомостей не знайдено.")
+        return
+
+    # Завжди зберігаємо затверджене ієрархічне відображення через сині expander-блоки.
+    # Навіть якщо після фільтрів залишилася лише одна Ціль, плоский режим НЕ вмикається:
+    # інакше зникають блоки індикаторів та кнопки «Розгорнути/Згорнути».
+    for _, goal in visible_goals.iterrows():
+        goal_code = raw_value(goal["code"])
+        goal_name = strip_leading_code(goal["name"], goal_code)
+
+        goal_filtered_measures = filtered_measures[
+            filtered_measures["parent_goal_code"].astype(str).str.strip() == goal_code
+        ].copy() if not filtered_measures.empty else pd.DataFrame(columns=filtered_measures.columns)
+
+        goal_indicator_children = relevant_indicators[
+            (relevant_indicators["object_type"] == "goal_indicator")
+            & (relevant_indicators["parent_goal_code"].astype(str).str.strip() == goal_code)
+            & (relevant_indicators["parent_task_code"].astype(str).str.strip() == "")
+        ].copy() if not relevant_indicators.empty else pd.DataFrame()
+
+        goal_indicators = build_indicator_rows(
+            goal,
+            goal_indicator_children,
+            selected_ssp_indices,
+            search_query,
+            indicator_fact_year,
+            selected_quarters,
         )
-        if not relevant_indicators.empty else set()
-    )
-    goal_task_codes = {code for code in (goal_task_codes | goal_indicator_task_codes) if code}
-    tasks = tasks_all[
-        tasks_all["code"].astype(str).str.strip().isin(goal_task_codes)
-    ].copy()
 
-    if goal_filtered_measures.empty and not goal_indicators and tasks.empty:
-        continue
-
-    goal_percent = _home_goal_score_map.get(goal_code)
-    goal_percent_label = (
-        f"{float(goal_percent):.1f}%" if goal_percent is not None and pd.notna(goal_percent) else "н/д"
-    )
-
-    goal_label = (
-        f"{goal_code} {goal_name} | "
-        f"Завдань — {len(tasks)} | "
-        f"Заходів — {len(goal_filtered_measures)} | "
-        f"Виконання — {goal_percent_label}"
-    )
-
-    with st.expander(goal_label, expanded=st.session_state.expand_all_goals):
-        if goal_percent is not None and pd.notna(goal_percent):
-            st.progress(min(max(float(goal_percent), 0.0) / 100, 1.0))
-        st.caption("Оцінка через виконання завдань стратегічної цілі.")
-
-        if goal_indicators:
-            st.markdown(
-                '<div class="section-title">Індикатори досягнення стратегічної цілі</div>',
-                unsafe_allow_html=True
+        goal_task_codes = (
+            set(goal_filtered_measures["parent_task_code"].astype(str).str.strip())
+            if not goal_filtered_measures.empty else set()
+        )
+        goal_indicator_task_codes = (
+            set(
+                relevant_indicators.loc[
+                    (relevant_indicators["object_type"] == "task_indicator")
+                    & (relevant_indicators["parent_goal_code"].astype(str).str.strip() == goal_code),
+                    "parent_task_code",
+                ].astype(str).str.strip()
             )
-            render_indicator_table(goal_indicators, indicator_fact_year)
+            if not relevant_indicators.empty else set()
+        )
+        goal_task_codes = {code for code in (goal_task_codes | goal_indicator_task_codes) if code}
+        tasks = tasks_all[
+            tasks_all["code"].astype(str).str.strip().isin(goal_task_codes)
+        ].copy()
 
-        for _, task in tasks.iterrows():
-            task_code = raw_value(task["code"])
-            task_name = strip_leading_code(task["name"], task_code)
+        if goal_filtered_measures.empty and not goal_indicators and tasks.empty:
+            continue
 
-            task_measures = goal_filtered_measures[
-                goal_filtered_measures["parent_task_code"].astype(str).str.strip() == task_code
-            ].copy() if not goal_filtered_measures.empty else pd.DataFrame(columns=filtered_measures.columns)
+        goal_percent = _home_goal_score_map.get(goal_code)
+        goal_percent_label = (
+            f"{float(goal_percent):.1f}%" if goal_percent is not None and pd.notna(goal_percent) else "н/д"
+        )
 
-            task_indicator_children = relevant_indicators[
-                (relevant_indicators["object_type"] == "task_indicator")
-                & (relevant_indicators["parent_task_code"].astype(str).str.strip() == task_code)
-            ].copy() if not relevant_indicators.empty else pd.DataFrame()
+        goal_label = (
+            f"{goal_code} {goal_name} | "
+            f"Завдань — {len(tasks)} | "
+            f"Заходів — {len(goal_filtered_measures)} | "
+            f"Виконання — {goal_percent_label}"
+        )
 
-            task_indicators = build_indicator_rows(
-                task,
-                task_indicator_children,
-                selected_ssp_indices,
-                search_query,
-                indicator_fact_year,
-                selected_quarters,
-            )
+        with st.expander(goal_label, expanded=st.session_state.expand_all_goals):
+            if goal_percent is not None and pd.notna(goal_percent):
+                st.progress(min(max(float(goal_percent), 0.0) / 100, 1.0))
+            st.caption("Оцінка через виконання завдань стратегічної цілі.")
 
-            if task_measures.empty and not task_indicators:
-                continue
+            if goal_indicators:
+                st.markdown(
+                    '<div class="section-title">Індикатори досягнення стратегічної цілі</div>',
+                    unsafe_allow_html=True
+                )
+                render_indicator_table(goal_indicators, indicator_fact_year)
 
-            task_percent = _home_task_score_map.get(task_code)
-            task_percent_label = (
-                f"{float(task_percent):.1f}%" if task_percent is not None and pd.notna(task_percent) else "н/д"
-            )
+            for _, task in tasks.iterrows():
+                task_code = raw_value(task["code"])
+                task_name = strip_leading_code(task["name"], task_code)
 
-            task_label = (
-                f"{task_code} {task_name} | "
-                f"Заходів — {len(task_measures)} | "
-                f"Виконання — {task_percent_label}"
-            )
+                task_measures = goal_filtered_measures[
+                    goal_filtered_measures["parent_task_code"].astype(str).str.strip() == task_code
+                ].copy() if not goal_filtered_measures.empty else pd.DataFrame(columns=filtered_measures.columns)
 
-            with st.expander(task_label, expanded=st.session_state.expand_all_goals):
-                if task_percent is not None and pd.notna(task_percent):
-                    st.progress(min(max(float(task_percent), 0.0) / 100, 1.0))
-                if task_indicators:
-                    st.markdown(
-                        '<div class="section-title">Індикатори досягнення завдання</div>',
-                        unsafe_allow_html=True
-                    )
-                    render_indicator_table(task_indicators, indicator_fact_year)
+                task_indicator_children = relevant_indicators[
+                    (relevant_indicators["object_type"] == "task_indicator")
+                    & (relevant_indicators["parent_task_code"].astype(str).str.strip() == task_code)
+                ].copy() if not relevant_indicators.empty else pd.DataFrame()
 
-                if not task_measures.empty:
-                    st.markdown(
-                        '<div class="section-title">Заходи</div>',
-                        unsafe_allow_html=True
-                    )
-                    render_measure_table(
-                        task_measures,
-                        monitoring_df,
-                        quarter_data,
-                        selected_years,
-                        selected_quarters
-                    )
+                task_indicators = build_indicator_rows(
+                    task,
+                    task_indicator_children,
+                    selected_ssp_indices,
+                    search_query,
+                    indicator_fact_year,
+                    selected_quarters,
+                )
+
+                if task_measures.empty and not task_indicators:
+                    continue
+
+                task_percent = _home_task_score_map.get(task_code)
+                task_percent_label = (
+                    f"{float(task_percent):.1f}%" if task_percent is not None and pd.notna(task_percent) else "н/д"
+                )
+
+                task_label = (
+                    f"{task_code} {task_name} | "
+                    f"Заходів — {len(task_measures)} | "
+                    f"Виконання — {task_percent_label}"
+                )
+
+                with st.expander(task_label, expanded=st.session_state.expand_all_goals):
+                    if task_percent is not None and pd.notna(task_percent):
+                        st.progress(min(max(float(task_percent), 0.0) / 100, 1.0))
+                    if task_indicators:
+                        st.markdown(
+                            '<div class="section-title">Індикатори досягнення завдання</div>',
+                            unsafe_allow_html=True
+                        )
+                        render_indicator_table(task_indicators, indicator_fact_year)
+
+                    if not task_measures.empty:
+                        st.markdown(
+                            '<div class="section-title">Заходи</div>',
+                            unsafe_allow_html=True
+                        )
+                        render_measure_table(
+                            task_measures,
+                            monitoring_df,
+                            quarter_data,
+                            selected_years,
+                            selected_quarters
+                        )
 
 
-# ------------------------------------------------------------
-# Expand / collapse controls under blue blocks
-# ------------------------------------------------------------
+    # ------------------------------------------------------------
+    # Expand / collapse controls under blue blocks
+    # ------------------------------------------------------------
 
-btn1, btn2 = st.columns([1, 1])
+    btn1, btn2 = st.columns([1, 1])
 
-with btn1:
-    st.button(
-        "Розгорнути всі релевантні відомості",
-        use_container_width=True,
-        on_click=expand_all_main
+    with btn1:
+        st.button(
+            "Розгорнути всі релевантні відомості",
+            use_container_width=True,
+            on_click=expand_all_main
+        )
+
+    with btn2:
+        st.button(
+            "Згорнути всі відомості",
+            use_container_width=True,
+            on_click=collapse_all_main
+        )
+
+    if str(current_user.get("role") or "") in {ROLE_SSP, ROLE_SSP_HEAD, ROLE_UNIT_HEAD, ROLE_SSP_DEPUTY}:
+        if st.button("🖊️ Подати відомості", use_container_width=True, key="go_to_monitoring_submission"):
+            st.switch_page("pages/1_Моніторинг_виконання.py")
+
+    # ------------------------------------------------------------
+    # Єдиний повний Excel-експорт — у самому низу сторінки
+    # ------------------------------------------------------------
+
+    _export_bytes = core_exports.build_main_monitoring_export(
+        strat_df=df,
+        filtered_measures=filtered_measures,
+        monitoring_df=monitoring_df,
+        indicator_monitoring_df=indicator_monitoring_df,
+        selected_years=selected_years,
+        selected_quarters=selected_quarters,
+        selected_ssp_indices=selected_ssp_indices,
+        selected_product_types=selected_product_types,
+        search_query=search_query,
+        manual_closeouts=manual_closeouts,
     )
 
-with btn2:
-    st.button(
-        "Згорнути всі відомості",
-        use_container_width=True,
-        on_click=collapse_all_main
+    st.download_button(
+        "⬇️ Завантажити Excel",
+        data=_export_bytes,
+        file_name=f"SP_моніторинг_{now_kyiv().strftime('%Y%m%d_%H%M')}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key="main_full_excel_export",
+        use_container_width=False,
+        on_click="ignore",
     )
 
-if str(current_user.get("role") or "") in {ROLE_SSP, ROLE_SSP_HEAD, ROLE_UNIT_HEAD, ROLE_SSP_DEPUTY}:
-    if st.button("🖊️ Подати відомості", use_container_width=True, key="go_to_monitoring_submission"):
-        st.switch_page("pages/1_Моніторинг_виконання.py")
+    # ------------------------------------------------------------
+    # Footer
+    # ------------------------------------------------------------
 
-# ------------------------------------------------------------
-# Єдиний повний Excel-експорт — у самому низу сторінки
-# ------------------------------------------------------------
 
-_export_bytes = core_exports.build_main_monitoring_export(
-    strat_df=df,
-    filtered_measures=filtered_measures,
-    monitoring_df=monitoring_df,
-    indicator_monitoring_df=indicator_monitoring_df,
-    selected_years=selected_years,
-    selected_quarters=selected_quarters,
-    selected_ssp_indices=selected_ssp_indices,
-    selected_product_types=selected_product_types,
-    search_query=search_query,
-    manual_closeouts=manual_closeouts,
-)
-
-st.download_button(
-    "⬇️ Завантажити Excel",
-    data=_export_bytes,
-    file_name=f"SP_моніторинг_{now_kyiv().strftime('%Y%m%d_%H%M')}.xlsx",
-    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    key="main_full_excel_export",
-    use_container_width=False,
-)
-
-# ------------------------------------------------------------
-# Footer
-# ------------------------------------------------------------
-
+render_page_content()
 render_footer()

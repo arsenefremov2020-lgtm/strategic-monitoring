@@ -13,7 +13,8 @@ from core.period_locks import exclude_locked_periods
 from core.timeutils import now_kyiv
 from core.page_setup import page_setup, render_footer
 from core.config import PLAN_YEARS
-from core.deputies import deputy_options
+from core.dashboard_portfolio import canonical_documents
+from core.deputies import deputy_options, split_department_indices
 from core.strategic_data import plan_for_deputies
 from core.strategic_data import load_strat_matrix as core_load_strat_matrix
 from core import monitoring_data
@@ -129,24 +130,7 @@ html, body, [class*="css"] {
     width: 100%;
 }
 
-.header-pills {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    align-items: flex-start;
-    padding-top: 14px;
-}
 
-.pill {
-    background: #EAF1FF;
-    border: 1px solid #BFD3F2;
-    border-radius: 20px;
-    padding: 5px 12px;
-    font-size: clamp(10px, 0.9vw, 12px);
-    color: #032A63;
-    font-weight: 600;
-    white-space: nowrap;
-}
 
 /* ── Section card ── */
 .section-card {
@@ -252,30 +236,6 @@ div[data-testid="stMarkdownContainer"] .section-card:empty {
 }
 
 /* ── Excel-style mode tabs (режими = вкладки) ── */
-.mio-modebar {
-    display: flex;
-    gap: 4px;
-    flex-wrap: wrap;
-    padding: 8px 8px 0 8px;
-    margin-bottom: 0;
-    border-bottom: 2px solid #BFD3F2;
-    background: #EAF1FF;
-    border-radius: 12px 12px 0 0;
-}
-.mio-modebar-wrap {
-    background: #ffffff;
-    border: 1px solid #DCE4F0;
-    border-radius: 12px;
-    box-shadow: 0 2px 12px rgba(0,91,187,0.06);
-    margin-bottom: 18px;
-    overflow: hidden;
-}
-.mio-modebar-meta {
-    padding: 10px 16px;
-    font-size: 12px;
-    color: #61708A;
-    font-weight: 600;
-}
 
 /* Перетворюємо горизонтальний st.radio на вкладки Excel */
 div[data-testid="stRadio"].mio-tabs > div { gap: 4px !important; }
@@ -909,47 +869,38 @@ monitoring_df = exclude_locked_periods(monitoring_df)
 # авто-зараховуються як «Виконано» (⚡). Пріоритет підтверджених — по кожному
 # заходу. Ручні закриття (офіційні) враховуються в обох режимах.
 
-_mio_defaults = {
-    "data_mode": operational.MODE_CONFIRMED,
-    "active_mode": "📋 М_заходи",
-    "years": [PLAN_YEARS[0]],
-    "deputies": [],
-}
-_mio_applied = st.session_state.setdefault("mio_filters_applied_v19", _mio_defaults.copy())
-mio_data_mode = _mio_applied.get("data_mode", operational.MODE_CONFIRMED)
-selected_deputies = _mio_applied.get("deputies", [])
-mio_years = sorted(_mio_applied.get("years") or [PLAN_YEARS[0]])
+MODE_MZAHODY   = "📋 М_заходи"
+MODE_RV_MEAS   = "🧮 РВ (Заходи)"
+MODE_RV_GOALS  = "🎯 РВ (СЦ, Завдання)"
+MODE_MIO_GT    = "📊 МіО цілі/завдання"
+MODE_INTEGRAL  = "🏛 Інт_Оцінка"
+MODE_FINANCING = "💰 МіО Фінансування"
+MODE_INFOGR_SC = "📈 Інфографіка цілей"
+MODE_INFOGR_SCZZ = "📊 Інфографіка завдань"
+
+MIO_MODES = [MODE_INFOGR_SC, MODE_INFOGR_SCZZ, MODE_MZAHODY, MODE_RV_MEAS,
+             MODE_RV_GOALS, MODE_MIO_GT, MODE_INTEGRAL, MODE_FINANCING]
+MIO_DEFAULT_FILTERS = {"data_mode": operational.MODE_CONFIRMED, "deputies": []}
+MIO_FILTER_KEY = "mio_filters_applied_v20"
+
+_mio_applied = st.session_state.setdefault(MIO_FILTER_KEY, MIO_DEFAULT_FILTERS.copy())
+mio_data_mode = _mio_applied["data_mode"]
+selected_deputies = _mio_applied["deputies"]
+
 
 def save_mio_filters():
-    previous = st.session_state["mio_filters_applied_v19"]
-    applied = {
+    st.session_state[MIO_FILTER_KEY] = {
         "data_mode": st.session_state["mio_data_source_mode_pending"],
-        "active_mode": st.session_state.get("mio_mode") or MODE_MZAHODY,
-        "years": sorted(st.session_state["mio_years"] or [PLAN_YEARS[0]]),
         "deputies": list(st.session_state["mio_deputies"]),
     }
-    if previous != applied:
-        st.session_state.pop("mio_export_files_v19", None)
-    st.session_state["mio_filters_applied_v19"] = applied
 
 
 def reset_mio_filters():
-    st.session_state["mio_filters_applied_v19"] = _mio_defaults.copy()
-    st.session_state["mio_data_source_mode_pending"] = _mio_defaults["data_mode"]
-    st.session_state["mio_mode"] = MODE_MZAHODY
-    st.session_state["mio_years"] = _mio_defaults["years"].copy()
+    st.session_state[MIO_FILTER_KEY] = MIO_DEFAULT_FILTERS.copy()
+    st.session_state["mio_data_source_mode_pending"] = MIO_DEFAULT_FILTERS["data_mode"]
     st.session_state["mio_deputies"] = []
-    st.session_state.pop("mio_export_files_v19", None)
 
 
-st.session_state.setdefault("mio_data_source_mode_pending", mio_data_mode)
-st.radio(
-    "Джерело даних для розрахунків",
-    operational.MODE_OPTIONS,
-    horizontal=True,
-    key="mio_data_source_mode_pending",
-    help=operational.MODE_HELP,
-)
 deputies_for_mio = deputy_options(
     strat_df.loc[strat_df["object_type"].eq("measure"), "deputy_minister_raw"]
 )
@@ -957,27 +908,10 @@ strat_df = plan_for_deputies(strat_df, selected_deputies)
 if selected_deputies and not monitoring_df.empty:
     monitoring_df = monitoring_df[monitoring_df["strat_code"].map(raw_value).isin(strat_df["code"])]
 
-st.caption(f"Застосований режим джерела даних — {mio_data_mode}.")
-
 mio_auto_list = []
 if mio_data_mode == operational.MODE_OPERATIONAL and not monitoring_df.empty:
     _mio_targets = operational.build_target_map(strat_df)
     monitoring_df, mio_auto_list = operational.apply_operational_mode(monitoring_df, _mio_targets)
-    _op_n = int(monitoring_df["_operational"].sum()) if "_operational" in monitoring_df.columns else 0
-    st.caption(
-        f"⚡ Оперативний режим: додатково враховано {_op_n} подань(ня) після координатора, "
-        f"з них авто-зараховано як виконані: {len(mio_auto_list)}."
-    )
-    if mio_auto_list:
-        with st.expander(f"⚡ Авто-зараховані заходи: {len(mio_auto_list)} — деталі"):
-            st.caption(operational.auto_completed_caption(mio_auto_list))
-            render_readonly_table(pd.DataFrame(mio_auto_list).rename(columns={
-                    "code": "Код заходу", "year": "Рік", "quarter": "Квартал",
-                    "value": "Подане значення", "target": "Річний орієнтир",
-                    "approval_status": "Поточний етап погодження",
-                }))
-else:
-    st.caption("✅ Розрахунок лише за заявками, що пройшли всі етапи схеми погодження.")
 
 # Manual closeouts use the same source in MіO and Analytics.
 monitoring_df = append_confirmed_closeout_facts(monitoring_df, include_incomplete=False)
@@ -998,94 +932,73 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-st.markdown(f"""
+st.markdown("""
 <div class="header-card">
     <div class="header-main">
         <div class="header-title">Оцінка стратегічних результатів</div>
         <div class="header-subtitle">
-            Сторінка призначена для розрахунку оцінки виконання стратегічного плану за ієрархічною моделлю: захід → завдання → стратегічна ціль → інтегральна оцінка. До розрахунку включаються виключно погоджені результати моніторингу. Дані за непогодженими заявками залишаються доступними для адміністрування, але не враховуються під час формування оцінки.
+            Виконання заходів, прогрес за показниками та оцінки стратегічних цілей.
         </div>
-    </div>
-    <div class="header-pills">
-        <div class="pill">📊 Оцінка стратегічних результатів</div>
-        <div class="pill">🗄 ВИХІДНА_СМ(Новий) + Supabase</div>
-        <div class="pill">✅ Погоджені результати</div>
-        <div class="pill">🕐 {now_kyiv().strftime("%d.%m.%Y %H:%M")}</div>
     </div>
 </div>
 """, unsafe_allow_html=True)
 
 
 # ============================================================
-# РЕЖИМИ (вкладки Excel) — перемикають увесь вміст сторінки
-# ============================================================
-# Кожен режим відповідає аркушу методичної моделі Excel. Реалізовується
-# поетапно. Перший реалізований режим — «М_заходи».
+# Фільтри сторінки
 # ============================================================
 
-MODE_MZAHODY   = "📋 М_заходи"
-MODE_RV_MEAS   = "🧮 РВ (Заходи)"
-MODE_RV_GOALS  = "🎯 РВ (СЦ, Завдання)"
-MODE_MIO_GT    = "📊 МіО цілі/завдання"
-MODE_INTEGRAL  = "🏛 Інт_Оцінка"
-MODE_FINANCING = "💰 МіО Фінансування"
-MODE_INFOGR_SC = "📈 Інфограф СЦ"
-MODE_INFOGR_SCZZ = "📉 Інфограф_СЦ.З.з"
-
-MIO_MODES = [MODE_MZAHODY, MODE_RV_MEAS, MODE_RV_GOALS, MODE_MIO_GT,
-             MODE_INTEGRAL, MODE_FINANCING, MODE_INFOGR_SC, MODE_INFOGR_SCZZ]
-IMPLEMENTED_MODES = {MODE_MZAHODY, MODE_RV_MEAS, MODE_RV_GOALS, MODE_MIO_GT,
-                     MODE_INTEGRAL, MODE_FINANCING}
-
-st.markdown('<div class="mio-modebar-wrap">', unsafe_allow_html=True)
-st.markdown(
-    '<div class="mio-modebar-meta">🗂️ Режим (аркуш методики) — перемикає весь вміст сторінки</div>',
-    unsafe_allow_html=True
-)
-active_mode = _mio_applied.get("active_mode", MODE_MZAHODY)
-st.session_state.setdefault("mio_mode", active_mode)
-st.session_state.setdefault("mio_years", mio_years)
+st.session_state.setdefault("mio_data_source_mode_pending", mio_data_mode)
 st.session_state.setdefault("mio_deputies", [
     name for name in selected_deputies if name in deputies_for_mio
 ])
-if hasattr(st, "segmented_control"):
-    st.segmented_control(
-        "Режим", MIO_MODES,
-        label_visibility="collapsed", key="mio_mode",
+source_col, deputy_col, apply_col, reset_col = st.columns([2.1, 2.2, 1, 1], vertical_alignment="bottom")
+with source_col:
+    st.selectbox(
+        "Джерело даних для розрахунків",
+        operational.MODE_OPTIONS,
+        key="mio_data_source_mode_pending",
+        help=operational.MODE_HELP,
     )
-else:
-    st.radio(
-        "Режим", MIO_MODES, horizontal=True,
-        label_visibility="collapsed", key="mio_mode",
-    )
-st.markdown('</div>', unsafe_allow_html=True)
-
-mio_year_col, mio_deputy_col = st.columns([1, 1])
-with mio_year_col:
-    st.multiselect("Роки", list(PLAN_YEARS), key="mio_years")
-with mio_deputy_col:
+with deputy_col:
     st.multiselect(
         "Заступник Міністра",
         deputies_for_mio,
         placeholder="Усі заступники",
         key="mio_deputies",
-        help="Заходи відбираються за головним ССП. Показники цілей і завдань відображаються для відповідних гілок плану.",
+        help="Оберіть заступника Міністра, щоб побачити заходи, за які він відповідає. "
+             "Цей фільтр не змінює значення показників цілей і завдань.",
     )
-
-mio_apply_col, mio_reset_col = st.columns(2)
-with mio_apply_col:
+with apply_col:
     st.button(
-        "Застосувати обрані параметри", type="primary", use_container_width=True,
+        "Застосувати", type="primary", use_container_width=True,
         key="mio_apply_filters_v19", on_click=save_mio_filters,
     )
-with mio_reset_col:
+with reset_col:
     st.button(
-        "Скинути параметри", use_container_width=True,
+        "Скинути", use_container_width=True,
         key="mio_reset_filters_v19", on_click=reset_mio_filters,
     )
-if selected_deputies:
-    names = ", ".join(selected_deputies)
-    st.caption(f"Відбір за заступниками Міністра — {names}.")
+
+if mio_auto_list:
+    with st.expander(f"Автоматично зараховані заходи · {len(mio_auto_list)}"):
+        st.caption(operational.auto_completed_caption(mio_auto_list))
+        render_readonly_table(pd.DataFrame(mio_auto_list).rename(columns={
+            "code": "Код заходу", "year": "Рік", "quarter": "Квартал",
+            "value": "Подане значення", "target": "Річний орієнтир",
+            "approval_status": "Поточний етап погодження",
+        }))
+
+if hasattr(st, "segmented_control"):
+    active_mode = st.segmented_control(
+        "Розділ", MIO_MODES, default=MODE_INFOGR_SC,
+        label_visibility="collapsed", key="mio_mode_v20",
+    ) or MODE_INFOGR_SC
+else:
+    active_mode = st.radio(
+        "Розділ", MIO_MODES, horizontal=True,
+        label_visibility="collapsed", key="mio_mode_v20",
+    )
 
 
 # ============================================================
@@ -2525,102 +2438,131 @@ def render_mode_financing(strat_df, monitoring_df, years):
 _INFOGR_CSS = """
 <style>
 .infogr-header { background:#032A63; border-bottom:4px solid #F4B400;
-  border-radius:10px 10px 0 0; padding:14px 22px; display:flex; justify-content:space-between;
-  align-items:center; gap:16px; }
+  border-radius:10px 10px 0 0; padding:14px 22px; display:flex; flex-wrap:wrap;
+  justify-content:space-between; align-items:center; gap:10px 16px; }
 .infogr-header .ih-title { color:#fff; font-size:13px; font-weight:800; line-height:1.45; }
-.infogr-header .ih-subtitle { color:#F4B400; font-size:13px; font-weight:800; white-space:nowrap; }
-.infogr-planned-wrap { display:flex; align-items:center; gap:22px; background:#fff;
-  border:1px solid #DCE4F0; border-top:none; border-radius:0 0 10px 10px; padding:18px 22px; }
-.ip-icon { font-size:42px; line-height:1; }
-.infogr-planned-label { font-weight:800; color:#132238; font-size:13px; white-space:nowrap; }
-.ip-bars { flex:2; display:flex; flex-direction:column; gap:7px; min-width:0; }
-.ip-row { display:flex; align-items:center; gap:8px; }
-.ip-label { width:74px; font-size:11px; font-weight:800; color:#61708A; text-align:right; flex-shrink:0; }
-.ip-bar { height:28px; border-radius:4px; display:flex; align-items:center; justify-content:flex-end;
-  padding-right:12px; color:#fff; font-weight:900; font-size:16px; }
-.infogr-stat { text-align:center; flex-shrink:0; min-width:90px; }
-.infogr-stat .is-icon { font-size:36px; line-height:1; }
-.infogr-stat .is-val { font-size:19px; font-weight:900; color:#132238; margin-top:2px; }
-.infogr-stat .is-lbl { font-size:10.5px; font-weight:800; color:#61708A; letter-spacing:.2px; }
-.infogr-year-wrap { text-align:right; flex-shrink:0; }
-.infogr-year-wrap .iy-lbl { font-size:11px; font-weight:800; color:#61708A; margin-bottom:2px; }
-.infogr-donut-title { font-weight:800; font-size:12.5px; color:#132238; text-align:center;
-  text-transform:uppercase; margin-bottom:2px; }
-.infogr-target-mark { text-align:center; font-size:11px; font-weight:800; color:#132238;
-  border-top:2px solid #132238; padding-top:4px; margin-top:46px; }
-.infogr-radar-title { font-weight:800; font-size:13px; color:#132238; text-transform:uppercase; }
-.infogr-radar-sub { font-size:11px; font-weight:800; color:#8A6400; }
-.infogr-axis-row { display:flex; align-items:center; gap:8px; margin-bottom:5px; }
-.infogr-axis-label { width:42px; font-size:11px; font-weight:800; color:#61708A; flex-shrink:0; }
-.infogr-axis-pct { width:50px; font-size:11.5px; font-weight:800; flex-shrink:0; }
-.infogr-axis-bar-bg { flex:1; height:9px; background:#F7F9FC; border-radius:5px; position:relative; min-width:0; }
+.infogr-header .ih-subtitle { color:#FFD25A; font-size:13px; font-weight:800; }
+.infogr-planned-wrap { display:grid; grid-template-columns:minmax(0, 2fr) repeat(2, minmax(0, 1fr));
+  align-items:center; gap:16px; background:#EAF3FF; border-radius:10px; padding:16px; }
+.ip-bars { display:grid; gap:5px; min-width:0; }
+.ip-bar { min-height:28px; border-radius:5px; display:flex; align-items:center;
+  justify-content:space-between; padding:3px 9px; gap:6px; color:#fff; font-size:12px; }
+.ip-bar b { font-size:17px; }
+.infogr-stat { text-align:center; color:#032A63; }
+.infogr-stat .is-icon { font-size:25px; }
+.infogr-stat .is-val { font-size:19px; font-weight:850; }
+.infogr-stat .is-lbl { font-size:11px; font-weight:750; line-height:1.3; }
+.infogr-section { color:#032A63; font-size:13px; font-weight:800; margin:9px 0; }
+.infogr-axis-row { display:grid; grid-template-columns:40px 1fr 52px; align-items:center;
+  gap:8px; margin:7px 0; color:#032A63; font-size:12px; font-weight:750; }
+.infogr-axis-pct { text-align:right; }
+.infogr-axis-bar-bg { height:9px; background:#DBE7F6; border-radius:5px; }
 .infogr-axis-bar-fill { height:100%; border-radius:5px; }
-.infogr-axis-flag { width:54px; font-size:11px; font-weight:700; color:#61708A; flex-shrink:0; }
-.infogr-goal-row { display:grid; grid-template-columns:38px 2.3fr 0.7fr 1.1fr 1.3fr 0.9fr;
-  align-items:center; gap:8px; padding:9px 10px; border-bottom:1px solid #DCE4F0; }
-.infogr-goal-row.head { font-size:10.5px; font-weight:800; color:#61708A; text-transform:uppercase;
-  border-bottom:2px solid #132238; text-align:center; }
-.infogr-goal-row.head .igr-name { text-align:left; }
-.infogr-goal-icon { font-size:22px; text-align:center; }
-.infogr-goal-name { font-weight:800; font-size:12px; color:#132238; }
-.infogr-goal-num { text-align:center; font-weight:800; font-size:13.5px; color:#132238; }
-.infogr-goal-meas-bar { height:7px; border-radius:4px; background:#DCE4F0; margin-top:3px; }
-.infogr-goal-meas-fill { height:100%; border-radius:4px; background:#005BBB; }
-
-/* ── Інфограф_СЦ.З.з ── */
-.iz-goaltitle { font-weight:800; font-size:14px; color:#132238; text-transform:uppercase;
-  padding:10px 4px 4px; }
-.iz-kpi-row { display:flex; align-items:center; gap:26px; background:#fff; border:1px solid #DCE4F0;
-  border-radius:0 0 10px 10px; padding:16px 22px; flex-wrap:wrap; }
-.iz-kpi { text-align:center; min-width:90px; }
-.iz-kpi .kl { font-size:11px; font-weight:800; color:#61708A; }
-.iz-kpi .kv { font-size:24px; font-weight:900; color:#132238; }
-.iz-ind-table { width:100%; min-width:1100px; table-layout:fixed; border-collapse:collapse; margin-top:0; font-size:13px; }
-.iz-ind-table th { position:sticky; top:0; z-index:3; background:#EAF1FF; color:#132238; font-size:13px; font-weight:850;
-  padding:9px 10px; text-align:center; border:1px solid #DCE4F0; white-space:normal; overflow-wrap:anywhere; line-height:1.22; }
-.iz-ind-table th.iz-left { text-align:center; }
-.iz-ind-table td { padding:8px 10px; border:1px solid #DCE4F0; text-align:center; white-space:normal; overflow-wrap:anywhere; line-height:1.32; }
-.iz-ind-table td.iz-left { text-align:center; font-weight:600; color:#132238; }
-.iz-task-card { background:#fff; border:1px solid #DCE4F0; border-radius:8px; padding:14px;
-  margin-bottom:14px; }
-.iz-task-title { font-weight:800; font-size:12.5px; color:#032A63; text-transform:uppercase; }
-.iz-task-name { font-size:11.5px; color:#61708A; margin-bottom:8px; }
-.iz-task-score-bar { height:18px; border-radius:4px; background:#DCE4F0; position:relative;
-  margin-bottom:10px; }
-.iz-task-score-fill { height:100%; border-radius:4px; display:flex; align-items:center;
-  justify-content:flex-end; padding-right:8px; color:#fff; font-weight:800; font-size:11px; }
+.infogr-table-wrap { overflow-x:auto; border:1px solid #D2E2F4; border-radius:8px; }
+.infogr-table { width:100%; border-collapse:collapse; table-layout:fixed; font-size:12px;
+  background:#fff; color:#132238; }
+.infogr-table th { background:#EAF3FF; color:#032A63; font-size:11px; font-weight:800; }
+.infogr-table :is(td, th) { padding:7px 5px; border-bottom:1px solid #DCE4F0;
+  text-align:center; white-space:normal; overflow-wrap:break-word; }
+.infogr-table tr:last-child td { border-bottom:0; }
+.infogr-table :is(td, th):first-child { width:42%; text-align:left; padding-left:9px; }
+.infogr-table tbody tr:nth-child(even) { background:#F5F9FF; }
+.infogr-goal-name { font-weight:750; color:#032A63; }
+.infogr-goal-icon { font-size:16px; }
+.iz-goaltitle { font-weight:800; color:#032A63; padding:9px 0; }
+.iz-kpi-row { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr));
+  gap:8px; background:#EAF3FF; border-radius:9px; padding:12px; }
+.iz-kpi { text-align:center; color:#032A63; padding:4px 0; }
+.iz-kpi .kl { font-size:12px; font-weight:750; line-height:1.25; }
+.iz-kpi .kv { font-size:24px; font-weight:850; }
+.iz-score { margin:10px 0 13px; }
+.iz-score-line { display:flex; justify-content:space-between; gap:8px;
+  color:#032A63; font-size:12px; font-weight:750; margin-bottom:4px; }
+.iz-task-card { background:#F5F9FF; border:1px solid #D2E2F4; border-radius:9px; padding:12px; }
+.iz-task-title { font-weight:800; font-size:13px; color:#032A63; }
+.iz-task-name { font-size:12px; color:#344864; margin:3px 0 8px; }
 .iz-status-row { display:flex; justify-content:space-between; gap:6px; flex-wrap:wrap;
   margin-top:6px; font-size:11px; }
 .iz-status-chip { padding:3px 8px; border-radius:12px; font-weight:700; white-space:nowrap; }
+@media (max-width:640px) {
+  .infogr-planned-wrap { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+  .ip-bars { grid-column:1 / -1; }
+  .infogr-table { min-width:330px; }
+}
 </style>
 """
 
+_GOAL_ICONS = ("🏭", "⚙️", "🛡️", "💡", "🌱", "📈", "🌐", "🇪🇺")
+_INFOGR_COLORS = ("#456AB2", "#A87000", "#137F78", "#032A63")
 
-def render_mode_infogr_sc(strat_df, monitoring_df, years):
-    """Режим «Інфограф СЦ» — зведена візуалізація прогресу за стратегічними цілями.
 
-    Підв'язаний до всіх попередніх режимів: жодних власних обчислень —
-    лише агрегація вже готових даних з build_integral_table (Інтеграл),
-    build_rv_measures_table (стан заходів), build_financing_table/
-    load_financing_data (фінансування) і load_strat_matrix (ієрархія).
-    Дизайн відтворює аркуш «Інфограф_СЦ» еталонної моделі МіО.
-    """
+def _goal_icon(code):
+    return _GOAL_ICONS[(int(code.rstrip(".")) - 1) % len(_GOAL_ICONS)]
+
+
+def _infogr_header(title):
+    st.markdown(
+        '<div class="infogr-header">'
+        '<div class="ih-title">СТРАТЕГІЧНИЙ ПЛАН ДІЯЛЬНОСТІ МІНІСТЕРСТВА ЕКОНОМІКИ<br>'
+        'ТА ДОВКІЛЛЯ УКРАЇНИ НА 2026–2029 РОКИ</div>'
+        f'<div class="ih-subtitle">{title}</div></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def _infogr_percent(score, precision=0):
+    return f"{score:.{precision}f}%" if score is not None else "—"
+
+
+def _infogr_fill(score, color):
+    width = max(0, min(100, score)) if score is not None else 0
+    return (
+        '<div class="infogr-axis-bar-bg">'
+        f'<div class="infogr-axis-bar-fill" style="width:{width:.2f}%;background:{color};"></div></div>'
+    )
+
+
+def _infogr_progress(title, score, color):
+    return (
+        '<div class="iz-score"><div class="iz-score-line">'
+        f'<span>{title}</span><span>{_infogr_percent(score)}</span></div>'
+        f'{_infogr_fill(score, color)}</div>'
+    )
+
+
+def _infogr_gauge(title, score, color, key, *, needle=False):
+    angle = max(0, min(100, score)) if score is not None else 0
+    gauge = {
+        "axis": {"range": [0, 100], "tickvals": [0, 50, 100], "ticksuffix": "%",
+                 "tickfont": {"color": "#344864", "size": 10}},
+        "bar": {"color": color, "thickness": 0 if score is None or needle else 0.72},
+        "bgcolor": "#DBE7F6",
+        "borderwidth": 0,
+    }
+    if needle and score is not None:
+        gauge["steps"] = [
+            {"range": [0, 50], "color": "#D85E63"},
+            {"range": [50, 90], "color": "#F2BE52"},
+            {"range": [90, 100], "color": "#43A577"},
+        ]
+        gauge["threshold"] = {"value": angle, "line": {"color": "#032A63", "width": 4},
+                              "thickness": 0.9}
+    fig = go.Figure(go.Indicator(
+        mode="gauge", value=angle, gauge=gauge, domain={"x": [0, 1], "y": [0.1, 0.88]},
+    ))
+    fig.add_annotation(x=0.5, y=0.4, xref="paper", yref="paper", showarrow=False,
+                       text=_infogr_percent(score), font={"size": 24, "color": "#032A63"})
+    fig.update_layout(height=168, margin=dict(l=28, r=28, t=4, b=4), paper_bgcolor="#F5F9FF")
+    st.markdown(f'<div class="infogr-section">{title}</div>', unsafe_allow_html=True)
+    st.plotly_chart(fig, key=key, width="stretch", config={"displayModeBar": False})
+
+
+def render_mode_infogr_sc(strat_df, monitoring_df):
     st.markdown(_INFOGR_CSS, unsafe_allow_html=True)
-
-    with st.expander("🧮 Формули цього режиму"):
-        st.markdown(
-            '<div class="formula-box"><div class="fb-title">Інфограф СЦ — 0 нових формул</div>'
-            '<div class="fb-note">Цей режим нічого не рахує заново — це виключно '
-            'візуальне зведення вже готових чисел: середній «Інтеграл» по цілях '
-            '(режим «Інт_Оцінка»), стан виконання заходів (режим «РВ (Заходи)») '
-            'і сума фактичного/планового бюджету (режим «МіО Фінансування»). '
-            'До запланованих у році належать заходи, планові строки яких перетинаються з цим роком.</div></div>',
-            unsafe_allow_html=True,
-        )
-
-    year_options = list(PLAN_YEARS)
-    default_year = years[0] if years else year_options[0]
-    sel_idx = year_options.index(default_year) if default_year in year_options else 0
+    _infogr_header("ІНФОГРАФІКА СТРАТЕГІЧНИХ ЦІЛЕЙ")
+    head_l, head_r = st.columns([5, 1])
+    with head_r:
+        sel_year = st.selectbox("Рік", PLAN_YEARS, key="infogr_sc_year")
 
     goals = strat_df[strat_df["object_type"] == "goal"].copy()
     tasks = strat_df[strat_df["object_type"] == "task"].copy()
@@ -2630,41 +2572,14 @@ def render_mode_infogr_sc(strat_df, monitoring_df, years):
     measures_all["__code"] = measures_all["code"].map(raw_value)
     goal_codes_sorted = sorted(goals["__code"].unique(), key=code_sort_key)
     goal_name_by_code = {raw_value(r["code"]): raw_value(r["name"]) for _, r in goals.iterrows()}
-    goal_icons = ["🏭", "⚙️", "🛡️", "💡", "👥", "📈", "🌐", "🇪🇺"]
-
     n_goals = len(goal_codes_sorted)
     n_tasks = tasks["__code"].nunique()
 
-    # ── Шапка (як на еталонному аркуші «Інфограф_СЦ») ──
-    st.markdown(
-        '<div class="infogr-header">'
-        '<div class="ih-title">СТРАТЕГІЧНИЙ ПЛАН ДІЯЛЬНОСТІ МІНІСТЕРСТВА ЕКОНОМІКИ<br>'
-        'ТА ДОВКІЛЛЯ УКРАЇНИ НА 2026–2029 РОКИ</div>'
-        '<div class="ih-subtitle">ІНФОГРАФІКА СТРАТЕГІЧНИХ ЦІЛЕЙ</div>'
-        '</div>',
-        unsafe_allow_html=True,
-    )
-
-    def _bar_width(value, vmax):
-        if vmax <= 0:
-            return 25
-        return int(25 + 67 * (math.sqrt(value) / math.sqrt(vmax)))
-
-    head_l, head_r = st.columns([6, 1])
-    with head_r:
-        sel_year = st.selectbox("Рік", year_options, index=sel_idx, key="infogr_sc_year",
-                                 label_visibility="collapsed")
-
-    # ── Заходи, «активні» в обраному році — мають ціль/орієнтир (target_{рік})
-    # на цей рік. Заходи, що стартують пізніше або вже завершили дію раніше,
-    # не входять до підрахунку «Заходів» саме цього року.
     active_mask = measures_all.apply(lambda measure: measure_planned_in_year(measure, sel_year), axis=1)
     measures = measures_all[active_mask].copy()
     n_measures = measures["__code"].nunique()
     kpkvk_clean = measures["kpkvk"].map(raw_value)
     n_budget_progs = kpkvk_clean.str.findall(r"\b\d{7}\b").explode().nunique()
-
-    vmax = max(n_goals, n_tasks, n_measures, 1)
 
     active_codes = set(measures["__code"])
     fin_index = load_financing_data()
@@ -2672,26 +2587,24 @@ def render_mode_infogr_sc(strat_df, monitoring_df, years):
     if not fin_df.empty:
         fin_df = fin_df[fin_df["Захід"].map(raw_value).isin(active_codes)]
     total_plan_bln, _, fin_pct = summarize_financing(fin_df)
-    budget_label = f"{total_plan_bln * 1000:,.0f} млн грн" if total_plan_bln is not None else "—"
+    budget_label = (
+        f"{total_plan_bln * 1000:,.0f}".replace(",", " ") + " млн грн"
+        if total_plan_bln is not None else "—"
+    )
 
     with head_l:
         st.markdown(
             '<div class="infogr-planned-wrap">'
-            '<div class="ip-icon">📋</div>'
-            '<div class="infogr-planned-label">ЗАПЛАНОВАНО:</div>'
             '<div class="ip-bars">'
-            f'<div class="ip-row"><span class="ip-label">ЦІЛЕЙ</span>'
-            f'<div class="ip-bar" style="width:{_bar_width(n_goals, vmax)}%;background:#BFD3F2;">{n_goals}</div></div>'
-            f'<div class="ip-row"><span class="ip-label">ЗАВДАННЯ</span>'
-            f'<div class="ip-bar" style="width:{_bar_width(n_tasks, vmax)}%;background:#4D8DFF;">{n_tasks}</div></div>'
-            f'<div class="ip-row"><span class="ip-label">ЗАХОДІВ</span>'
-            f'<div class="ip-bar" style="width:{_bar_width(n_measures, vmax)}%;background:#032A63;">{n_measures}</div></div>'
+            f'<div class="ip-bar" style="width:55%;background:#D2E4FB;color:#032A63;"><span>Цілі</span><b>{n_goals}</b></div>'
+            f'<div class="ip-bar" style="width:77%;background:#356AA9;"><span>Завдання</span><b>{n_tasks}</b></div>'
+            f'<div class="ip-bar" style="background:#032A63;"><span>Заходи</span><b>{n_measures}</b></div>'
             '</div>'
             '<div class="infogr-stat"><div class="is-icon">🗄️</div>'
             f'<div class="is-val">{n_budget_progs}</div><div class="is-lbl">БЮДЖЕТНИХ<br>ПРОГРАМ</div></div>'
             '<div class="infogr-stat"><div class="is-icon">💰</div>'
             f'<div class="is-val">{budget_label}</div><div class="is-lbl">БЮДЖЕТНІ<br>КОШТИ</div></div>'
-            '</div>'.replace(",", " "),
+            '</div>',
             unsafe_allow_html=True,
         )
 
@@ -2705,184 +2618,121 @@ def render_mode_infogr_sc(strat_df, monitoring_df, years):
         for gcode, grp in rv_df.groupby("__goal_code"):
             done_by_goal[gcode] = int((grp["Кінцевий результат"] == "Виконано").sum())
 
-    def _is_finite_num(v):
-        return isinstance(v, (int, float)) and not (isinstance(v, float) and math.isnan(v))
-
-    _, goals_int_df = build_integral_table(strat_df, monitoring_df)
-    int_col = f"Інтеграл {sel_year}"
-    int_by_goal = {}
-    if not goals_int_df.empty and int_col in goals_int_df.columns:
-        for _, r in goals_int_df.iterrows():
-            int_by_goal[raw_value(r["Код"])] = r[int_col]
-
-    finite_vals = [v for v in int_by_goal.values() if _is_finite_num(v)]
-    avg_progress = (sum(finite_vals) / len(finite_vals)) if finite_vals else None
+    radar_years = [year for year in PLAN_YEARS if year <= sel_year]
+    _, goals_int_df = build_integral_table(strat_df, monitoring_df, years=radar_years)
+    goals_by_code = goals_int_df.set_index("Код") if not goals_int_df.empty else pd.DataFrame()
+    series_by_year = {
+        year: [numeric_percent(value) for value in
+               goals_by_code.get(f"Інтеграл {year}", pd.Series(dtype=float)).reindex(goal_codes_sorted)]
+        for year in radar_years
+    }
+    current_scores = series_by_year[sel_year]
+    available_scores = [value for value in current_scores if value is not None]
+    avg_progress = sum(available_scores) / len(available_scores) if available_scores else None
     fin_pct = min(100.0, fin_pct) if fin_pct is not None else None
 
-    # ── Два донати: загальний прогрес і фінансування ──
-    st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
-    col1, col2 = st.columns(2, gap="large")
+    left, right = st.columns([1.35, 1], gap="large")
+    with left:
+        score_col, finance_col = st.columns(2)
+        with score_col:
+            _infogr_gauge("Виконання Стратегічного плану", avg_progress, "#356AA9", "infogr_plan_gauge")
+        with finance_col:
+            _infogr_gauge("Виконання плану фінансування", fin_pct, "#137F78", "infogr_fin_gauge")
 
-    def _render_donut(container, title, pct, color):
-        with container:
-            st.markdown(f'<div class="infogr-donut-title">{title}</div>', unsafe_allow_html=True)
-            cA, cB = st.columns([4, 1])
-            with cA:
-                if pct is None:
-                    st.caption("Немає оцінки")
-                    return
-                donut_df = pd.DataFrame({
-                    "Статус": ["Виконано", "Залишок"],
-                    "Значення": [pct, max(0.0, 100.0 - pct)],
-                })
-                fig = px.pie(
-                    donut_df, names="Статус", values="Значення", color="Статус",
-                    color_discrete_map={"Виконано": color, "Залишок": "#DCE4F0"},
-                    hole=0.68,
-                )
-                fig.update_traces(textinfo="none", sort=False)
-                fig.add_annotation(text=f"{pct:.2f}%", showarrow=False,
-                                    font=dict(size=22, color="#132238", family="Inter"))
-                fig.update_layout(height=230, margin=dict(l=6, r=6, t=6, b=6),
-                                   paper_bgcolor="white", showlegend=False)
-                st.plotly_chart(fig, use_container_width=True)
-            with cB:
-                st.markdown(
-                    '<div class="infogr-target-mark">🎯<br>100%</div>',
-                    unsafe_allow_html=True,
-                )
-
-    _render_donut(col1, "ЗАГАЛЬНИЙ ПРОГРЕС<br>ВИКОНАННЯ СТРАТПЛАНУ", avg_progress, "#032A63")
-    _render_donut(col2, "ФІНАНСУВАННЯ ЗАХОДІВ<br>ВИКОНАННЯ ПЛАНУ", fin_pct, "#118847")
-
-    # ── Радар: інтегральна оцінка за два суміжні роки ──
-    st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
-    prev_year = sel_year - 1 if (sel_year - 1) in year_options else None
-    radar_years = [y for y in [prev_year, sel_year] if y is not None]
-    years_label = f"{radar_years[0]}-{radar_years[-1]}" if len(radar_years) > 1 else str(sel_year)
-    st.markdown(
-        f'<div class="infogr-radar-title">ІНТЕГРАЛЬНА ОЦІНКА '
-        f'<span class="infogr-radar-sub">за {years_label} роки</span></div>',
-        unsafe_allow_html=True,
-    )
-
-    rcol1, rcol2 = st.columns([1.3, 1], gap="large")
-    cats = [f"СЦ{i+1}" for i in range(len(goal_codes_sorted))]
-    radar_colors = {radar_years[0]: "#BFD3F2"} if len(radar_years) > 1 else {}
-    radar_colors[sel_year] = "#032A63"
-
-    int_by_goal_year = {}
-    for y in radar_years:
-        if y == sel_year:
-            int_by_goal_year[y] = int_by_goal
-        else:
-            _, gdf_y = build_integral_table(strat_df, monitoring_df)
-            col_y = f"Інтеграл {y}"
-            d = {}
-            if not gdf_y.empty and col_y in gdf_y.columns:
-                for _, r in gdf_y.iterrows():
-                    d[raw_value(r["Код"])] = r[col_y]
-            int_by_goal_year[y] = d
-
-    with rcol1:
-        if cats:
-            fig = go.Figure()
-            for y in radar_years:
-                vals = [numeric_percent(int_by_goal_year[y].get(g)) for g in goal_codes_sorted]
-                cats_closed = cats + [cats[0]]
-                vals_closed = vals + [vals[0]]
-                fig.add_trace(go.Scatterpolar(
-                    r=vals_closed, theta=cats_closed, fill="toself",
-                    fillcolor=f"rgba(28,63,99,{0.10 if y == sel_year else 0.06})",
-                    line=dict(color=radar_colors[y], width=2), name=str(y),
-                ))
-            fig.update_layout(
-                polar=dict(radialaxis=dict(visible=True, range=[0, 100], tickfont=dict(size=9),
-                                            ticksuffix="%"),
-                           angularaxis=dict(tickfont=dict(size=10))),
-                height=330, paper_bgcolor="white", margin=dict(l=20, r=20, t=10, b=10),
-                legend=dict(orientation="h", font=dict(size=11), x=0.5, xanchor="center", y=1.08),
-            )
-            st.plotly_chart(fig, use_container_width=True)
-
-    with rcol2:
+    years_label = str(sel_year) if len(radar_years) == 1 else f"{radar_years[0]}–{sel_year}"
+    categories = [f"СЦ {code.rstrip('.')}" for code in goal_codes_sorted]
+    with right:
         st.markdown(
-            '<div style="font-size:11px;font-weight:800;color:#8A6400;text-align:right;'
-            'margin-bottom:4px;">за звітний рік</div>',
+            f'<div class="infogr-section">Інтегральна оцінка · {years_label}</div>',
             unsafe_allow_html=True,
         )
-        for g, c in zip(goal_codes_sorted, cats):
-            v = numeric_percent(int_by_goal.get(g))
-            label = f"{v:.2f}%" if v is not None else "х"
-            color = "#118847" if v is not None and v >= 80 else "#DC4A4A"
-            st.markdown(
+        fig = go.Figure()
+        if categories:
+            theta = categories + categories[:1]
+            for year, color in zip(radar_years, _INFOGR_COLORS):
+                values = series_by_year[year]
+                fig.add_trace(go.Scatterpolar(
+                    r=values + values[:1], theta=theta, mode="lines+markers",
+                    line=dict(color=color, width=2), name=str(year),
+                    hovertemplate="%{theta} · %{r:.1f}%<extra>%{fullData.name}</extra>",
+                ))
+        fig.update_layout(
+            polar=dict(bgcolor="#F5F9FF",
+                       radialaxis=dict(range=[0, 100], dtick=25, tickfont=dict(size=9), ticksuffix="%")),
+            height=280, paper_bgcolor="#F5F9FF", margin=dict(l=32, r=32, t=18, b=42),
+            legend=dict(orientation="h", font=dict(size=11), x=0.5, xanchor="center", y=-0.04),
+        )
+        st.plotly_chart(fig, key="infogr_sc_radar", width="stretch",
+                        config={"displayModeBar": False})
+        if not any(value is not None for values in series_by_year.values() for value in values):
+            st.caption("За цей період ще немає інтегральних оцінок.")
+        st.markdown(f'<div class="infogr-section">Оцінка за цілями · {sel_year}</div>', unsafe_allow_html=True)
+        rows = []
+        for label, score in zip(categories, current_scores):
+            color = "#7488A5" if score is None else level_color(score)
+            rows.append(
                 '<div class="infogr-axis-row">'
-                f'<span class="infogr-axis-label">{c.lower()}</span>'
-                f'<span class="infogr-axis-pct" style="color:{color};">{label}</span>'
-                f'<div class="infogr-axis-bar-bg"><div class="infogr-axis-bar-fill" '
-                f'style="width:{min(100, v or 0):.2f}%;background:{color};"></div></div>'
-                '<span class="infogr-axis-flag">🚩 100%</span>'
-                '</div>',
-                unsafe_allow_html=True,
+                f'<span>{label}</span>{_infogr_fill(score, color)}'
+                f'<span class="infogr-axis-pct">{_infogr_percent(score, 1)}</span></div>'
             )
+        st.markdown("".join(rows), unsafe_allow_html=True)
 
-    # ── Таблиця стратегічних цілей ──
-    st.markdown("<div style='height:16px;'></div>", unsafe_allow_html=True)
-    st.markdown(f"<div style='font-weight:800;font-size:13px;color:#132238;'>{sel_year} РІК</div>",
-                unsafe_allow_html=True)
-    st.markdown(
-        '<div class="infogr-goal-row head">'
-        '<span></span><span class="igr-name">Стратегічна ціль</span>'
-        '<span>Завдань</span><span>Заходів<br>всього</span>'
-        '<span>з них<br>виконано</span><span>Бюджетних<br>програм</span>'
-        '</div>',
-        unsafe_allow_html=True,
-    )
-    for i, g in enumerate(goal_codes_sorted):
+    goal_rows = []
+    for g in goal_codes_sorted:
         n_g_tasks = tasks[tasks["__code"].str.startswith(g)]["__code"].nunique()
         n_g_measures = measures[measures["__code"].str.startswith(g)]["__code"].nunique()
         n_g_done = done_by_goal.get(g, 0)
         kpkvk_g = kpkvk_clean[measures["__code"].str.startswith(g)]
         n_g_budget = kpkvk_g.str.findall(r"\b\d{7}\b").explode().nunique()
         done_pct = (n_g_done / n_g_measures * 100.0) if n_g_measures else 0.0
-        icon = goal_icons[i % len(goal_icons)]
-        st.markdown(
-            '<div class="infogr-goal-row">'
-            f'<span class="infogr-goal-icon">{icon}</span>'
-            f'<span class="infogr-goal-name">{g} {goal_name_by_code.get(g, "").upper()}</span>'
-            f'<span class="infogr-goal-num">{n_g_tasks}</span>'
-            f'<span class="infogr-goal-num">{n_g_measures}</span>'
-            f'<span class="infogr-goal-num">{n_g_done} з {n_g_measures}'
-            f'<div class="infogr-goal-meas-bar"><div class="infogr-goal-meas-fill" '
-            f'style="width:{done_pct:.0f}%;"></div></div></span>'
-            f'<span class="infogr-goal-num">{n_g_budget}</span>'
-            '</div>',
-            unsafe_allow_html=True,
+        goal_rows.append(
+            '<tr>'
+            f'<td class="infogr-goal-name"><span class="infogr-goal-icon">{_goal_icon(g)}</span> '
+            f'{g} {_esc(goal_name_by_code.get(g, ""))}</td>'
+            f'<td>{n_g_tasks}</td><td>{n_g_measures}</td>'
+            f'<td>{n_g_done} з {n_g_measures}{_infogr_fill(done_pct, "#356AA9")}</td>'
+            f'<td>{n_g_budget}</td></tr>'
         )
+    left.markdown(f'<div class="infogr-section">Цілі й заходи · {sel_year}</div>', unsafe_allow_html=True)
+    left.markdown(
+        '<div class="infogr-table-wrap"><table class="infogr-table">'
+        '<thead><tr><th>Стратегічна ціль</th><th>Завдань</th><th>Заходів</th>'
+        '<th>Виконано</th><th>Бюджетні<br>програми</th></tr></thead>'
+        f'<tbody>{"".join(goal_rows)}</tbody></table></div>',
+        unsafe_allow_html=True,
+    )
+    return sel_year
 
 
-def render_mode_infogr_sczz(strat_df, monitoring_df, years):
-    """Режим «Інфограф_СЦ.З.з» — деталізація стратегічної цілі за завданнями.
+def _infogr_indicator_table(indicators, year):
+    if indicators.empty:
+        return '<div class="iz-task-name">Немає показників.</div>'
 
-    Підв'язаний до тих самих джерел, що й «Інфограф СЦ»: build_mio_goals_tasks_table/
-    build_integral_table (показники й інтеграл цілі/завдань), build_rv_measures_table
-    (стан виконання заходів), load_strat_matrix (ієрархія). Дизайн відтворює аркуш
-    «Інфограф_СЦ.З.з» еталонної моделі МіО — у розрізі завдань обраної стратегічної цілі.
-    """
+    def score_cell(value):
+        score = numeric_percent(value)
+        return _infogr_percent(score, 1) if score is not None else "—"
+
+    rows = [
+        f'<tr><td>{_esc(row["Індикатор"])}</td>'
+        f'<td>{_esc(row.get(f"Факт {year}", "")) or "—"}</td>'
+        f'<td>{score_cell(row.get(f"Оцінка {year}"))}</td>'
+        f'<td>{_esc(row.get("Ціль 2028", "")) or "—"}</td></tr>'
+        for _, row in indicators.iterrows()
+    ]
+    return (
+        '<div class="infogr-table-wrap"><table class="infogr-table">'
+        f'<thead><tr><th>Індикатор</th><th>Факт {year}</th>'
+        '<th>Прогрес</th><th>План 2028</th></tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table></div>'
+    )
+
+
+def render_mode_infogr_sczz(strat_df, monitoring_df):
     st.markdown(_INFOGR_CSS, unsafe_allow_html=True)
-
-    with st.expander("🧮 Формули цього режиму"):
-        st.markdown(
-            '<div class="formula-box"><div class="fb-title">Інфограф_СЦ.З.з — 0 нових формул</div>'
-            '<div class="fb-note">Так само, як і «Інфограф СЦ» — жодних нових обчислень, '
-            'лише те саме зведення (Інт_Оцінка, РВ (Заходи), МіО цілі/завдання), '
-            'звужене до завдань ОДНІЄЇ обраної вами стратегічної цілі.</div></div>',
-            unsafe_allow_html=True,
-        )
-
-    year_options = list(PLAN_YEARS)
-    default_year = years[0] if years else year_options[0]
-    sel_idx = year_options.index(default_year) if default_year in year_options else 0
+    _infogr_header("ІНФОГРАФІКА СТРАТЕГІЧНИХ ЗАВДАНЬ")
+    goal_col, year_col = st.columns([5, 1])
+    with year_col:
+        sel_year = st.selectbox("Рік", PLAN_YEARS, key="infogr_sczz_year")
 
     goals = strat_df[strat_df["object_type"] == "goal"].copy()
     tasks = strat_df[strat_df["object_type"] == "task"].copy()
@@ -2895,33 +2745,18 @@ def render_mode_infogr_sczz(strat_df, monitoring_df, years):
 
     if not goal_codes_sorted:
         st.info("Немає даних стратегічних цілей.")
-        return
+        return sel_year
 
+    with goal_col:
+        sel_goal = st.selectbox(
+            "Стратегічна ціль", goal_codes_sorted,
+            format_func=lambda code: f"СЦ {code.rstrip('.')} · {goal_name_by_code[code]}",
+            key="infogr_sczz_goal_code",
+        )
     st.markdown(
-        '<div class="infogr-header">'
-        '<div class="ih-title">СТРАТЕГІЧНИЙ ПЛАН ДІЯЛЬНОСТІ МІНІСТЕРСТВА ЕКОНОМІКИ<br>'
-        'ТА ДОВКІЛЛЯ УКРАЇНИ НА 2026–2029 РОКИ</div>'
-        '<div class="ih-subtitle">ІНФОГРАФІКА СТРАТЕГІЧНИХ ЗАВДАНЬ</div>'
-        '</div>',
+        f'<div class="iz-goaltitle">{_goal_icon(sel_goal)} {_esc(goal_name_by_code[sel_goal])}</div>',
         unsafe_allow_html=True,
     )
-
-    head_l, head_m, head_r = st.columns([2.2, 4.4, 1])
-    with head_l:
-        gsel_idx = st.selectbox(
-            "Стратегічна ціль", list(range(len(goal_codes_sorted))), index=0,
-            format_func=lambda i: f"Стратегічна ціль {goal_codes_sorted[i].rstrip('.')}",
-            key="infogr_sczz_goal", label_visibility="collapsed",
-        )
-    sel_goal = goal_codes_sorted[gsel_idx]
-    with head_m:
-        st.markdown(
-            f'<div class="iz-goaltitle">{goal_name_by_code.get(sel_goal, "")}</div>',
-            unsafe_allow_html=True,
-        )
-    with head_r:
-        sel_year = st.selectbox("Рік", year_options, index=sel_idx, key="infogr_sczz_year",
-                                 label_visibility="collapsed")
 
     active_mask = measures_all.apply(lambda measure: measure_planned_in_year(measure, sel_year), axis=1)
     measures_active = measures_all[active_mask].copy()
@@ -2929,145 +2764,84 @@ def render_mode_infogr_sczz(strat_df, monitoring_df, years):
     g_tasks = tasks[tasks["__code"].str.startswith(sel_goal)].copy()
 
     n_measures = g_measures["__code"].nunique()
-    depts = g_measures["department"].map(raw_value)
-    n_depts = depts[depts.str.strip() != ""].nunique()
+    goal_plan = measures_all[measures_all["__code"].str.startswith(sel_goal)]
+    depts = {
+        code for value in goal_plan[["resp_main", "resp_co_1", "resp_co_2"]].to_numpy().flat
+        for code in split_department_indices(value)
+    }
+    n_npa = len(canonical_documents(g_measures))
 
     rv_df_goal = build_rv_measures_table(strat_df, monitoring_df, sel_year)
     if not rv_df_goal.empty:
         rv_df_goal = rv_df_goal[rv_df_goal["Захід"].map(raw_value).isin(set(g_measures["__code"]))]
-
-    _, goals_int_df = build_integral_table(strat_df, monitoring_df)
-    int_col = f"Інтеграл {sel_year}"
-    int_val = None
-    if not goals_int_df.empty and int_col in goals_int_df.columns:
-        match = goals_int_df[goals_int_df["Код"].map(raw_value) == sel_goal]
-        if not match.empty:
-            int_val = match.iloc[0][int_col]
-
-    int_pct = numeric_percent(int_val)
 
     hierarchy = build_rv_goals_table(strat_df, monitoring_df, sel_year)
     hierarchy_scores = {
         row["Код"]: numeric_percent(row["Бал · РІК"])
         for _, row in hierarchy.iterrows()
     }
-    goal_score = hierarchy_scores.get(sel_goal)
-    measures_score_pct = goal_score * 100 if goal_score is not None else None
-
     mio_table = build_mio_goals_tasks_table(strat_df, monitoring_df)
-    goal_ind_rows = pd.DataFrame()
-    if not mio_table.empty:
-        goal_ind_rows = mio_table[(mio_table["Рівень"] == "goal")
-                                   & (mio_table["Код"].map(raw_value) == sel_goal)]
-    ind_scores = []
-    if not goal_ind_rows.empty and f"Оцінка {sel_year}" in goal_ind_rows.columns:
-        ind_scores = [v for v in goal_ind_rows[f"Оцінка {sel_year}"] if isinstance(v, (int, float))]
-    indicators_score_pct = sum(ind_scores) / len(ind_scores) if ind_scores else None
-    measures_label = f"{measures_score_pct:.0f}%" if measures_score_pct is not None else "х"
-    indicators_label = f"{indicators_score_pct:.0f}%" if indicators_score_pct is not None else "х"
+    integral_rows, goals_int_df = build_integral_table(
+        strat_df, monitoring_df, indicators=mio_table,
+        hierarchy_results={sel_year: hierarchy}, years=[sel_year],
+    )
+    goal_result = {}
+    if not goals_int_df.empty:
+        matches = goals_int_df[goals_int_df["Код"].eq(sel_goal)]
+        if not matches.empty:
+            goal_result = matches.iloc[0]
+
+    task_scores = {}
+    if not integral_rows.empty:
+        task_scores = {
+            code: numeric_percent(score)
+            for code, score in integral_rows.loc[
+                integral_rows["is_task_anchor"], ["Код", f"j_{sel_year}"]
+            ].itertuples(index=False, name=None)
+        }
 
     st.markdown(
         '<div class="iz-kpi-row">'
-        f'<div class="iz-kpi"><div class="kv">{n_measures}</div><div class="kl">ЗАПЛАНОВАНО<br>ЗАХОДІВ</div></div>'
-        f'<div class="iz-kpi"><div class="kv">{n_depts}</div><div class="kl">ЗАЛУЧЕНО<br>СТРУКТУРНИХ ПІДРОЗДІЛІВ</div></div>'
-        f'<div class="iz-kpi"><div class="kv">{measures_label}</div>'
-        '<div class="kl">ЗВЕДЕНА ОЦІНКА<br>ВИКОНАННЯ ЗАХОДІВ</div></div>'
-        f'<div class="iz-kpi"><div class="kv">{indicators_label}</div>'
-        '<div class="kl">ЗВЕДЕНА ОЦІНКА ПРОГРЕСУ<br>ПО ІНДИКАТОРАХ ЦІЛІ</div></div>'
+        f'<div class="iz-kpi"><div class="kv">{n_measures}</div><div class="kl">Заплановано заходів</div></div>'
+        f'<div class="iz-kpi"><div class="kv">{len(depts)}</div><div class="kl">Залучено підрозділів</div></div>'
+        f'<div class="iz-kpi"><div class="kv">{n_npa}</div><div class="kl">Підстави (НПА)</div></div>'
         '</div>',
         unsafe_allow_html=True,
     )
 
-    gcol1, gcol2 = st.columns([2, 1])
+    gcol1, gcol2 = st.columns([2, 1], gap="large")
     with gcol1:
-        if not goal_ind_rows.empty:
-            head = ("<tr><th class='iz-left'>Індикатор</th>"
-                    f"<th>Факт {sel_year}</th><th>Оцінка прогресу, %</th><th>Ціль 2028</th></tr>")
-            body = ""
-            for _, r in goal_ind_rows.iterrows():
-                fact_y = r.get(f"Факт {sel_year}", "")
-                score_y = r.get(f"Оцінка {sel_year}", "")
-                score_str = f"{score_y:.1f}" if isinstance(score_y, (int, float)) else raw_value(score_y)
-                body += (f"<tr><td class='iz-left'>{raw_value(r['Індикатор'])}</td>"
-                         f"<td>{raw_value(fact_y)}</td><td>{score_str}</td>"
-                         f"<td>{raw_value(r['Ціль 2028'])}</td></tr>")
-            st.markdown(f"<div class='mio-tablewrap'><table class='iz-ind-table'>{head}{body}</table></div>", unsafe_allow_html=True)
-        else:
-            st.info("Немає показників цілі.")
+        st.markdown(_infogr_progress(
+            "Виконання заходів", numeric_percent(goal_result.get(f"Заходи {sel_year}")), "#356AA9",
+        ) + _infogr_progress(
+            "Прогрес за індикаторами цілі", numeric_percent(goal_result.get(f"Прогрес {sel_year}")), "#137F78",
+        ), unsafe_allow_html=True)
+        goal_ind_rows = (
+            mio_table[mio_table["Рівень"].eq("goal") & mio_table["Код"].eq(sel_goal)]
+            if not mio_table.empty else mio_table
+        )
+        st.markdown(_infogr_indicator_table(goal_ind_rows, sel_year), unsafe_allow_html=True)
     with gcol2:
-        if int_pct is None:
-            st.caption("Інтегральна оцінка: х")
-        else:
-            fig = go.Figure(go.Indicator(
-                mode="gauge+number",
-                value=int_pct,
-                number={"suffix": "%", "font": {"size": 26}},
-                gauge={
-                    "axis": {"range": [0, 100]},
-                    "bar": {"color": "#032A63"},
-                    "steps": [
-                        {"range": [0, 50], "color": "#DC4A4A"},
-                        {"range": [50, 90], "color": "#F4B400"},
-                        {"range": [90, 100], "color": "#1E9E57"},
-                    ],
-                },
-                title={"text": "ІНТЕГРАЛЬНА<br>ОЦІНКА", "font": {"size": 12}},
-            ))
-            fig.update_layout(height=190, margin=dict(l=18, r=18, t=40, b=4), paper_bgcolor="white")
-            st.plotly_chart(fig, use_container_width=True)
+        _infogr_gauge("Інтегральна оцінка", numeric_percent(goal_result.get(f"Інтеграл {sel_year}")),
+                       "#032A63", "infogr_sczz_gauge", needle=True)
 
-    # ── Картки завдань ──
-    st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
     task_codes_sorted = sorted(g_tasks["__code"].unique(), key=code_sort_key)
-    task_name_by_code = {raw_value(r["code"]): raw_value(r["name"]) for _, r in g_tasks.iterrows()}
-
-    cols_per_row = 2
-    for start in range(0, len(task_codes_sorted), cols_per_row):
-        row_codes = task_codes_sorted[start:start + cols_per_row]
-        row_cols = st.columns(cols_per_row, gap="large")
-        for col, tcode in zip(row_cols, row_codes):
-            with col:
-                t_measures = g_measures[g_measures["__code"].str.startswith(tcode)].copy()
-                t_rv = rv_df_goal[rv_df_goal["Захід"].map(raw_value).isin(set(t_measures["__code"]))] \
-                    if not rv_df_goal.empty else pd.DataFrame()
-
-                score = hierarchy_scores.get(tcode)
-                t_score = score * 100 if score is not None else None
-                t_label = f"{t_score:.0f}%" if t_score is not None else "х"
-                t_color = level_color(t_score)
-
-                t_ind_rows = pd.DataFrame()
-                if not mio_table.empty:
-                    t_ind_rows = mio_table[(mio_table["Рівень"] == "task")
-                                            & (mio_table["Код"].map(raw_value) == tcode)]
-
-                ind_html = ""
-                if not t_ind_rows.empty:
-                    for _, r in t_ind_rows.iterrows():
-                        fact_y = r.get(f"Факт {sel_year}", "")
-                        score_y = r.get(f"Оцінка {sel_year}", "")
-                        score_str = f"{score_y:.0f}%" if isinstance(score_y, (int, float)) else raw_value(score_y)
-                        ind_html += (
-                            '<div style="display:flex;justify-content:space-between;font-size:11px;'
-                            'padding:4px 0;border-bottom:1px solid #F7F9FC;">'
-                            f'<span style="color:#61708A;">{raw_value(r["Індикатор"])}</span>'
-                            f'<span style="font-weight:800;color:#132238;white-space:nowrap;'
-                            f'padding-left:10px;">{raw_value(fact_y)} · {score_str}</span></div>'
-                        )
-
-                n_t_measures = t_measures["__code"].nunique()
-                st.markdown(
-                    '<div class="iz-task-card">'
-                    f'<div class="iz-task-title">ЗАВДАННЯ {tcode.rstrip(".")}</div>'
-                    f'<div class="iz-task-name">{task_name_by_code.get(tcode, "")} '
-                    f'· {n_t_measures} заходів</div>'
-                    '<div class="iz-task-score-bar">'
-                    f'<div class="iz-task-score-fill" style="width:{min(100, t_score or 0):.0f}%;'
-                    f'background:{t_color};">{t_label}</div></div>'
-                    f'{ind_html}'
-                    '</div>',
-                    unsafe_allow_html=True,
-                )
+    task_name_by_code = dict(zip(g_tasks["__code"], g_tasks["name"]))
+    for start in range(0, len(task_codes_sorted), 2):
+        row_codes = task_codes_sorted[start:start + 2]
+        for col, tcode in zip(st.columns(2, gap="large"), row_codes):
+            t_ind_rows = (
+                mio_table[mio_table["Рівень"].eq("task") & mio_table["Код"].eq(tcode)]
+                if not mio_table.empty else mio_table
+            )
+            col.markdown(
+                '<div class="iz-task-card">'
+                f'<div class="iz-task-title">Завдання {tcode.rstrip(".")}</div>'
+                f'<div class="iz-task-name">{_esc(task_name_by_code[tcode])}</div>'
+                f'{_infogr_progress("Прогрес за індикаторами", task_scores.get(tcode), "#137F78")}'
+                f'{_infogr_indicator_table(t_ind_rows, sel_year)}</div>',
+                unsafe_allow_html=True,
+            )
 
     # ── Стан виконання заходів по завданнях ──
     st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
@@ -3129,37 +2903,8 @@ def render_mode_infogr_sczz(strat_df, monitoring_df, years):
                 unsafe_allow_html=True,
             )
 
+    return sel_year
 
-def render_mode_placeholder(mode_label):
-    sheet_map = {
-        MODE_RV_MEAS:  ("РВ (Заходи)", "Розрахунок виконання на рівні заходів."),
-        MODE_RV_GOALS: ("РВ (СЦ, Завдання)_РОЗРАХ", "Розрахунок виконання за стратегічними цілями та завданнями."),
-        MODE_MIO_GT:   ("МіО_цілі_завдан", "Моніторинг та оцінка індикаторів цілей і завдань."),
-        MODE_INTEGRAL: ("Інт_Оцінка", "Інтегральна оцінка (зважена 20/30/50)."),
-        MODE_INFOGR_SCZZ: ("Інфограф_СЦ.З.з",
-                           "Інфографіка за стратегічними цілями, завданнями та заходами (деталізований розріз)."),
-    }
-    name, desc = sheet_map.get(mode_label, (mode_label, ""))
-    st.markdown(f"""
-    <div class="mio-placeholder">
-        <div class="big">🚧</div>
-        <div class="ttl">Режим «{name}» — у розробці</div>
-        <div>{desc}</div>
-        <div style="margin-top:10px;font-size:13px;color:#61708A;">
-            Реалізуємо поетапно, за тією ж логікою формул, що й «М_заходи».
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-
-
-# ============================================================
-# ЕКСПОРТ ОЦІНКИ МіО (ТЗ МіО-19: Excel + Docx + PDF, обов'язково)
-# ============================================================
-#
-# Excel — усі проміжні розрахунки («М_заходи», «РВ (Заходи)»,
-# «РВ (СЦ, Завдання)», «Інт_Оцінка») за обрані роки.
-# Docx — автоматична аналітична записка суцільною прозою + зведені таблиці.
-# PDF — презентація з графіками (той самий фірмовий шаблон, що й Dashboard).
 
 def _mio_year_facts(year: int) -> dict:
     """Ключові факти одного року з «РВ (Заходи)» для записки/KPI."""
@@ -3258,15 +3003,23 @@ def _mio_export_figures(facts, _goals_df):
     return figures
 
 
-def render_mio_export_block(mio_years: list[int]) -> None:
+def render_mio_export_block(visible_year: int) -> None:
     with st.expander("📤 Експорт оцінки МіО (Excel · Docx · PDF)"):
+        mio_years = sorted(st.multiselect(
+            "Роки для експорту", PLAN_YEARS, default=[visible_year],
+            key=f"mio_export_years_{visible_year}",
+        ))
+        export_context = (tuple(mio_years), mio_data_mode, tuple(selected_deputies))
+        if st.session_state.get("mio_export_context") != export_context:
+            st.session_state.pop("mio_export_files_v19", None)
+            st.session_state["mio_export_context"] = export_context
         st.caption(
             "Excel містить усі проміжні розрахунки за аркушами моделі; "
             "Docx — автоматичну аналітичну записку та зведені таблиці; "
             "PDF — презентацію з графіками для керівництва."
         )
         if st.button("Сформувати файли експорту",
-                     use_container_width=True, key="mio_export_build_v19"):
+                     use_container_width=True, key="mio_export_build_v19", disabled=not mio_years):
             with st.spinner("Формую файли експорту оцінки МіО..."):
                 _mio_export_files = {}
                 facts = [_mio_year_facts(y) for y in mio_years]
@@ -3487,28 +3240,23 @@ if strat_df.empty:
     render_footer()
     st.stop()
 
-if active_mode in MIO_MODES:
-    if active_mode == MODE_MZAHODY:
-        render_mode_mzahody(strat_df, monitoring_df, mio_years)
-    elif active_mode == MODE_RV_MEAS:
-        render_mode_rv_meas(strat_df, monitoring_df, mio_years)
-    elif active_mode == MODE_RV_GOALS:
-        render_mode_rv_goals(strat_df, monitoring_df, mio_years)
-    elif active_mode == MODE_MIO_GT:
-        render_mode_mio_gt(strat_df, monitoring_df, mio_years)
-    elif active_mode == MODE_INTEGRAL:
-        render_mode_integral(strat_df, monitoring_df, mio_years)
-    elif active_mode == MODE_FINANCING:
-        render_mode_financing(strat_df, monitoring_df, mio_years)
-    elif active_mode == MODE_INFOGR_SC:
-        render_mode_infogr_sc(strat_df, monitoring_df, mio_years)
-    elif active_mode == MODE_INFOGR_SCZZ:
-        render_mode_infogr_sczz(strat_df, monitoring_df, mio_years)
-    else:
-        render_mode_placeholder(active_mode)
-    render_mio_export_block(mio_years)
-    render_footer()
-    st.stop()
+if active_mode == MODE_INFOGR_SC:
+    visible_year = render_mode_infogr_sc(strat_df, monitoring_df)
+elif active_mode == MODE_INFOGR_SCZZ:
+    visible_year = render_mode_infogr_sczz(strat_df, monitoring_df)
+else:
+    year_col, _ = st.columns([1, 5])
+    with year_col:
+        visible_year = st.selectbox("Рік", PLAN_YEARS, key="mio_calculation_year")
+    render_modes = {
+        MODE_MZAHODY: render_mode_mzahody,
+        MODE_RV_MEAS: render_mode_rv_meas,
+        MODE_RV_GOALS: render_mode_rv_goals,
+        MODE_MIO_GT: render_mode_mio_gt,
+        MODE_INTEGRAL: render_mode_integral,
+        MODE_FINANCING: render_mode_financing,
+    }
+    render_modes[active_mode](strat_df, monitoring_df, [visible_year])
 
-
+render_mio_export_block(visible_year)
 render_footer()

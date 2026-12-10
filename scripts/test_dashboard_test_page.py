@@ -38,7 +38,7 @@ from core.dashboard_portfolio import (  # noqa: E402
     build_portfolio_navigation,
 )
 
-PRODUCTION_DASHBOARD_SHA256 = "d8380e0d4697538cf18e63c2c0d694c81bf1bc00d3ae57042becdf461ae8161b"
+PRODUCTION_DASHBOARD_SHA256 = "ac65ea49af9fc5f7f35a2eda55390a150ee3090a240ea10804740a5d1f6c979a"
 REMOVED_PAGES = [
     "pages/0_Центр_задач.py",
     "pages/4_Картка_заходу_тест.py",

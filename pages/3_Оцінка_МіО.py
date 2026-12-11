@@ -28,7 +28,6 @@ from core.mio_shared import (
     ST_OBSOLETE,
     ST_PARTIAL,
     _MIO_NAME_GUARD_EXCLUDED,
-    _int_h_value,
     _int_is_num,
     numeric_percent,
     build_financing_table,
@@ -40,7 +39,6 @@ from core.mio_shared import (
     build_rv_measures_table,
     code_sort_key,
     load_financing_index,
-    measure_planned_in_year,
     parse_number,
     raw_value,
     summarize_financing,
@@ -144,6 +142,15 @@ html, body, [class*="css"] {
 
 div[data-testid="stMarkdownContainer"] .section-card:empty {
     display: none !important;
+}
+
+.st-key-mio_calculation_header .section-title {
+    margin: 0 0 5px;
+}
+.mio-mode-description {
+    font-size: 13px;
+    color: #61708A;
+    line-height: 1.5;
 }
 
 .section-title {
@@ -300,7 +307,10 @@ div[data-testid="stRadio"].mio-tabs > div { gap: 4px !important; }
 .mio-tablewrap::-webkit-scrollbar-thumb:hover { background: #BFD3F2; }
 .mio-tablewrap::-webkit-scrollbar-track { background: #F7F9FC; }
 
-.mio-table {
+.mio-tablewrap > .mio-table {
+    display: table !important;
+    max-width: none !important;
+    overflow: visible !important;
     border-collapse: collapse;
     border-spacing: 0;
     width: 100%;
@@ -447,6 +457,16 @@ div[data-testid="stMultiSelect"] label {
 .kpi-grid-5 { grid-template-columns: repeat(5, 1fr); }
 .kpi-grid-6 { grid-template-columns: repeat(6, 1fr); }
 .kpi-grid-8 { grid-template-columns: repeat(4, 1fr); }
+
+.mio-calculation-kpis .kpi-card {
+    padding: 7px 11px;
+    gap: 4px;
+}
+.mio-calculation-kpis .kpi-title { min-height: 0; }
+.mio-calculation-kpis .kpi-value {
+    font-size: clamp(18px, 1.65vw, 24px);
+    margin-top: 0;
+}
 
 .kpi-card {
     border-radius: 10px;
@@ -704,7 +724,6 @@ def extract_main_ssp_index(value):
 
 
 
-@st.cache_data
 def load_strat_matrix():
     """ЄДИНЕ джерело — core.strategic_data (правка К1)."""
     return core_load_strat_matrix()
@@ -1004,9 +1023,9 @@ def _measure_anchor_html(row):
     )
 
 
-def _build_mio_table_html(df):
+def _build_mio_table_html(df, year):
     """Збирає повний HTML красивої таблиці режиму «М_заходи»."""
-    head = """
+    head = f"""
     <div class="mio-tablewrap">
     <table class="mio-table">
       <thead>
@@ -1015,7 +1034,7 @@ def _build_mio_table_html(df):
           <th colspan="2" class="grp-q">I квартал</th>
           <th colspan="2" class="grp-q">I півріччя</th>
           <th colspan="2" class="grp-q">9 місяців</th>
-          <th colspan="2" class="grp-year">РІК</th>
+          <th colspan="2" class="grp-year">{year} рік</th>
           <th rowspan="2" class="grp-plan">План</th>
           <th rowspan="2" class="grp-plan">Факт / План</th>
           <th rowspan="2" class="grp-plan">Стан за строками</th>
@@ -1049,10 +1068,114 @@ def _build_mio_table_html(df):
     return head + "".join(rows) + tail
 
 
+def _annual_mio_measures(strat_df, monitoring_df, year):
+    return build_mio_measures_table(strat_df, monitoring_df, year, annual_only=True)
+
+
+def _annual_rv_measures(strat_df, monitoring_df, year):
+    monitored = _annual_mio_measures(strat_df, monitoring_df, year)
+    return build_rv_measures_table(strat_df, monitoring_df, year, measure_monitoring=monitored)
+
+
+def _annual_hierarchy_codes(strat_df, measure_codes):
+    hierarchy = strat_df.loc[strat_df["object_type"].isin(["goal", "task"]), "code"].map(raw_value)
+    return {code for code in hierarchy if code and any(m.startswith(code) for m in measure_codes)}
+
+
+def _annual_rv_goals(strat_df, monitoring_df, year, *, measure_results=None):
+    if measure_results is None:
+        measure_results = _annual_rv_measures(strat_df, monitoring_df, year)
+    result = build_rv_goals_table(strat_df, monitoring_df, year, measure_results=measure_results)
+    if result.empty:
+        return result
+    visible = result.loc[result["К-ть заходів"].gt(0)].copy()
+    active_tasks = visible.loc[visible["Тип"].eq("task"), "Код"]
+    is_goal = visible["Тип"].eq("goal")
+    visible.loc[is_goal, "К-ть завдань"] = visible.loc[is_goal, "Код"].map(
+        lambda code: active_tasks.str.startswith(code).sum()
+    )
+    return visible
+
+
+def _annual_indicators(strat_df, monitoring_df, year, *, indicators=None, measure_codes=None):
+    if indicators is None:
+        indicators = build_mio_goals_tasks_table(strat_df, monitoring_df)
+    if indicators.empty:
+        return indicators
+    if measure_codes is None:
+        measure_codes = set(_annual_mio_measures(strat_df, monitoring_df, year).get("Захід", ()))
+    eligible = _annual_hierarchy_codes(strat_df, measure_codes)
+    return _filter_indicator_year(indicators, year, eligible)
+
+
+def _filter_indicator_year(indicators, year, eligible):
+    has_fact = ~indicators[f"Факт {year}"].map(
+        lambda value: raw_value(value).casefold() in {"", "х", "x", "-", "—", "н.д.", "н/д"}
+    )
+    return indicators.loc[indicators["Код"].isin(eligible) | has_fact].copy()
+
+
+def _indicator_year_columns(indicators, year):
+    columns = ["Рівень", "Код", "Власник", "Індикатор", "Од. виміру",
+               "Факт 2021", "Факт 2024", "Факт 2025",
+               f"Факт {year}", f"Зміна {year}", f"Оцінка {year}"]
+    if year == 2028:
+        columns += ["Факт/ціль 2028, %", "Відхилення 2028"]
+    return indicators[columns + ["Ціль 2028", "Ціль 2034"]].copy()
+
+
+def _annual_integral(strat_df, monitoring_df, *, years, indicators=None, hierarchy_results=None):
+    if indicators is None:
+        indicators = build_mio_goals_tasks_table(strat_df, monitoring_df)
+    if hierarchy_results is None:
+        hierarchy_results = {
+            year: _annual_rv_goals(strat_df, monitoring_df, year) for year in years
+        }
+    if indicators.empty:
+        return pd.DataFrame(), pd.DataFrame()
+
+    goal_codes = strat_df.loc[strat_df["object_type"].eq("goal"), "code"].map(raw_value)
+    names = strat_df.loc[strat_df["object_type"].eq("goal"), "name"].map(raw_value)
+    goal_names = dict(zip(goal_codes, names))
+    detail, summary = [], []
+    for year in years:
+        hierarchy = hierarchy_results[year]
+        eligible = set(hierarchy.get("Код", ()))
+        annual = _filter_indicator_year(indicators, year, eligible)
+        # A task report can make its goal relevant even when the goal's own fact is missing.
+        eligible.update(code for code in goal_names
+                        if code and annual["Код"].str.startswith(code).any())
+        goal_rows = indicators["Рівень"].eq("goal") & indicators["Код"].isin(eligible)
+        annual = indicators.loc[indicators.index.isin(annual.index) | goal_rows].copy()
+        rows, goals = build_integral_table(
+            strat_df, monitoring_df, indicators=annual,
+            hierarchy_results={year: hierarchy}, years=[year],
+        )
+        if goals.empty:
+            continue
+        goals["Ціль"] = goals["Ціль"].where(goals["Ціль"].map(raw_value).ne(""), goals["Код"].map(goal_names))
+        detail.append(rows.assign(Рік=year))
+        summary.append(goals.set_index(["Код", "Ціль"]))
+
+    if not summary:
+        return pd.DataFrame(), pd.DataFrame()
+    goals = pd.concat(summary, axis=1).reset_index()
+    for year in years:
+        for metric in ("Заходи", "Завдання", "Прогрес", "Інтеграл"):
+            column = f"{metric} {year}"
+            if column not in goals:
+                goals[column] = None
+    return pd.concat(detail, ignore_index=True), goals
+
+
+def _annual_financing(strat_df, monitoring_df, fin_index, year):
+    return build_financing_table(strat_df, monitoring_df, fin_index, year, annual_funding_only=True)
+
+
 def _render_mzahody_year(strat_df, monitoring_df, year):
-    df_full = build_mio_measures_table(strat_df, monitoring_df, year)
+    df_full = _annual_mio_measures(strat_df, monitoring_df, year)
     if df_full.empty:
-        st.info("Немає заходів для відображення.")
+        st.info("За обраний рік немає заходів.")
         return
 
     # ── KPI за РІК (по всьому портфелю року) ──
@@ -1067,29 +1190,22 @@ def _render_mzahody_year(strat_df, monitoring_df, year):
         kpi_card("Втратило актуальність", sc.get(ST_OBSOLETE, 0), "gray"),
     ])
     st.markdown(
-        f'<div class="kpi-grid" style="grid-template-columns:repeat(6,1fr);">{kpis}</div>',
+        f'<div class="mio-calculation-kpis kpi-grid" style="grid-template-columns:repeat(6,1fr);">{kpis}</div>',
         unsafe_allow_html=True
     )
 
-    # ── Фільтри (пошук / стан / стратегічна ціль) ──
+    # ── Фільтри (пошук / стратегічна ціль) ──
     goals = ["Усі"] + sorted(
         [g for g in df_full["Стратегічна ціль"].unique() if raw_value(g)],
         key=code_sort_key
     )
-    fcol = st.columns([3, 2.4, 2.6], gap="medium")
+    fcol = st.columns([3, 2.6], gap="medium")
     with fcol[0]:
         query = st.text_input(
             "Пошук", placeholder="🔎 код, назва заходу або індикатор…",
             key=f"mio_q_{year}", label_visibility="collapsed"
         )
     with fcol[1]:
-        st_filter = st.multiselect(
-            "Стан за РІК",
-            sorted(df_full["Стан · РІК"].dropna().unique()),
-            default=[], key=f"mio_st_{year}", placeholder="Стан за РІК",
-            label_visibility="collapsed"
-        )
-    with fcol[2]:
         goal_sel = st.selectbox(
             "Стратегічна ціль", goals, key=f"mio_goal_{year}",
             label_visibility="collapsed"
@@ -1104,8 +1220,6 @@ def _render_mzahody_year(strat_df, monitoring_df, year):
             | df["Індикатор"].astype(str).str.lower().str.contains(q, regex=False)
         )
         df = df[mask]
-    if st_filter:
-        df = df[df["Стан · РІК"].isin(st_filter)]
     if goal_sel and goal_sel != "Усі":
         df = df[df["Стратегічна ціль"] == goal_sel]
 
@@ -1126,14 +1240,17 @@ def _render_mzahody_year(strat_df, monitoring_df, year):
     if df.empty:
         st.info("За обраними фільтрами заходів не знайдено.")
     else:
-        st.markdown(_build_mio_table_html(df), unsafe_allow_html=True)
+        st.markdown(_build_mio_table_html(df, year), unsafe_allow_html=True)
 
     # ── Експорт ──
-    csv = df_full.copy()
-    csv["Факт/План, %"] = csv["Факт/План, %"].map(_mio_fmt_ratio)
+    def build_csv_export():
+        csv = df_full.copy()
+        csv["Факт/План, %"] = csv["Факт/План, %"].map(_mio_fmt_ratio)
+        return csv.to_csv(index=False).encode('utf-8-sig')
+
     st.download_button(
         f"⬇️ Завантажити таблицю за {year} рік (CSV)",
-        data=csv.to_csv(index=False).encode("utf-8-sig"),
+        data=build_csv_export,
         file_name=f"М_заходи_{year}.csv",
         mime="text/csv",
         key=f"mio_dl_{year}",
@@ -1141,12 +1258,7 @@ def _render_mzahody_year(strat_df, monitoring_df, year):
     )
 
 
-def render_mode_mzahody(strat_df, monitoring_df, years):
-    st.markdown('<div class="section-card">', unsafe_allow_html=True)
-    st.markdown(
-        '<div class="section-title">М_заходи · моніторинг виконання заходів</div>',
-        unsafe_allow_html=True
-    )
+def render_mode_mzahody(strat_df, monitoring_df, year):
     if _MIO_NAME_GUARD_EXCLUDED.get("count"):
         st.caption(
             f"ℹ️ {_MIO_NAME_GUARD_EXCLUDED['count']} подань(ня) не враховано в оцінці: "
@@ -1154,25 +1266,7 @@ def render_mode_mzahody(strat_df, monitoring_df, years):
             "в Страт_матриці (захист після актуалізації плану). "
             "Записи збережені в базі та журналах."
         )
-    st.markdown(
-        "<div style='font-size:13px;color:#61708A;margin-bottom:8px;line-height:1.5;'>"
-        "Квартальні значення (Факт + Стан виконання за I квартал, I півріччя, 9 місяців) "
-        "підтягуються з погоджених результатів моніторингу. "
-        "Стан виконання за <b>РІК</b> та <b>Співвідношення Факту і Плану</b> "
-        "обчислюються за формулами методичної моделі (аркуш «М_заходи»)."
-        "</div>",
-        unsafe_allow_html=True
-    )
-    with st.expander("🧮 Формули цього режиму (реальні + простими словами)"):
-        render_formula_box("М_заходи — 2 формули", FORMULA_MZAHODY)
-    if len(years) == 1:
-        _render_mzahody_year(strat_df, monitoring_df, years[0])
-    else:
-        ytabs = st.tabs([f"{y} рік" for y in years])
-        for tab, y in zip(ytabs, years):
-            with tab:
-                _render_mzahody_year(strat_df, monitoring_df, y)
-    st.markdown('</div>', unsafe_allow_html=True)
+    _render_mzahody_year(strat_df, monitoring_df, year)
 
 
 # ============================================================
@@ -1227,16 +1321,16 @@ def _rv_year_cell(val):
     return f'<td class="m-ratio"><span class="tchip notyet">{_esc(val) or "·"}</span></td>'
 
 
-def _build_rv_table_html(df):
+def _build_rv_table_html(df, year):
     """Збирає HTML красивої таблиці режиму «РВ (Заходи)»."""
-    head = """
+    head = f"""
     <div class="mio-tablewrap">
     <table class="mio-table">
       <thead>
         <tr class="grp">
           <th class="m-anchor sticky-h" rowspan="2">Захід</th>
           <th colspan="3" class="grp-q">Виконання, % (наростаючим)</th>
-          <th rowspan="2" class="grp-year">За РІК, %</th>
+          <th rowspan="2" class="grp-year">За {year} рік, %</th>
           <th rowspan="2" class="grp-plan">Кінцевий результат</th>
         </tr>
         <tr class="sub">
@@ -1263,9 +1357,9 @@ def _build_rv_table_html(df):
 
 
 def _render_rv_meas_year(strat_df, monitoring_df, year):
-    df_full = build_rv_measures_table(strat_df, monitoring_df, year)
+    df_full = _annual_rv_measures(strat_df, monitoring_df, year)
     if df_full.empty:
-        st.info("Немає заходів для відображення.")
+        st.info("За обраний рік немає заходів.")
         return
 
     # ── KPI за кінцевим результатом ──
@@ -1288,7 +1382,7 @@ def _render_rv_meas_year(strat_df, monitoring_df, year):
         ),
     ])
     st.markdown(
-        f'<div class="kpi-grid" style="grid-template-columns:repeat(6,1fr);">{kpis}</div>',
+        f'<div class="mio-calculation-kpis kpi-grid" style="grid-template-columns:repeat(6,1fr);">{kpis}</div>',
         unsafe_allow_html=True
     )
 
@@ -1347,21 +1441,24 @@ def _render_rv_meas_year(strat_df, monitoring_df, year):
     if df.empty:
         st.info("За обраними фільтрами заходів не знайдено.")
     else:
-        st.markdown(_build_rv_table_html(df), unsafe_allow_html=True)
+        st.markdown(_build_rv_table_html(df, year), unsafe_allow_html=True)
 
     # ── Експорт ──
-    csv = df_full.copy()
-    for col in ["Бал · I кв", "Бал · I пів", "Бал · 9 міс", "Бал · РІК"]:
-        csv[col] = csv[col].map(lambda v: _rv_fmt_pct(v) if isinstance(v, (int, float)) else v)
-    csv = csv.rename(columns={
-        "Бал · I кв":  "Виконання I кв, %",
-        "Бал · I пів": "Виконання I пів, %",
-        "Бал · 9 міс": "Виконання 9 міс, %",
-        "Бал · РІК":   "Виконання за РІК, %",
-    })
+    def build_csv_export():
+        csv = df_full.copy()
+        for col in RV_PERIOD_COLS:
+            csv[col] = csv[col].map(lambda v: _rv_fmt_pct(v) if isinstance(v, (int, float)) else v)
+        csv = csv.rename(columns={
+            "Бал · I кв":  "Виконання I кв, %",
+            "Бал · I пів": "Виконання I пів, %",
+            "Бал · 9 міс": "Виконання 9 міс, %",
+            "Бал · РІК":   "Виконання за РІК, %",
+        })
+        return csv.to_csv(index=False).encode('utf-8-sig')
+
     st.download_button(
         f"⬇️ Завантажити таблицю за {year} рік (CSV)",
-        data=csv.to_csv(index=False).encode("utf-8-sig"),
+        data=build_csv_export,
         file_name=f"РВ_Заходи_{year}.csv",
         mime="text/csv",
         key=f"rv_dl_{year}",
@@ -1369,32 +1466,8 @@ def _render_rv_meas_year(strat_df, monitoring_df, year):
     )
 
 
-def render_mode_rv_meas(strat_df, monitoring_df, years):
-    st.markdown('<div class="section-card">', unsafe_allow_html=True)
-    st.markdown(
-        '<div class="section-title">РВ (Заходи) · розрахунок виконання заходів</div>',
-        unsafe_allow_html=True
-    )
-    st.markdown(
-        "<div style='font-size:13px;color:#61708A;margin-bottom:8px;line-height:1.5;'>"
-        "Відсоток виконання переводиться зі станів режиму <b>«М_заходи»</b> за довідником моделі: "
-        "<b>Виконано → 100%</b>, <b>Частково виконано → 75%</b>, <b>Не виконано → 0%</b>, "
-        "<b>Не настав час → «х»</b>, <b>Втратило актуальність → «в/а»</b>. "
-        "Показник за <b>РІК</b> дорівнює співвідношенню Факту і Плану (%), а "
-        "<b>Кінцевий результат</b> класифікує його (≥ 100% — виконано; 75–100% — частково; інакше — не виконано)."
-        "</div>",
-        unsafe_allow_html=True
-    )
-    with st.expander("🧮 Формули цього режиму (реальні + простими словами)"):
-        render_formula_box("РВ (Заходи): періоди та річний результат", FORMULA_RV_MEAS)
-    if len(years) == 1:
-        _render_rv_meas_year(strat_df, monitoring_df, years[0])
-    else:
-        ytabs = st.tabs([f"{y} рік" for y in years])
-        for tab, y in zip(ytabs, years):
-            with tab:
-                _render_rv_meas_year(strat_df, monitoring_df, y)
-    st.markdown('</div>', unsafe_allow_html=True)
+def render_mode_rv_meas(strat_df, monitoring_df, year):
+    _render_rv_meas_year(strat_df, monitoring_df, year)
 
 
 # ============================================================
@@ -1444,16 +1517,16 @@ def _rv_goal_anchor_html(row):
     )
 
 
-def _build_rv_goals_table_html(df):
+def _build_rv_goals_table_html(df, year):
     """Збирає HTML ієрархічної таблиці режиму «РВ (СЦ, Завдання)»."""
-    head = """
+    head = f"""
     <div class="mio-tablewrap">
     <table class="mio-table">
       <thead>
         <tr class="grp">
           <th class="m-anchor sticky-h" rowspan="2">Стратегічна ціль / Завдання</th>
           <th colspan="3" class="grp-q">Виконання, % (наростаючим)</th>
-          <th rowspan="2" class="grp-year">За РІК, %</th>
+          <th rowspan="2" class="grp-year">За {year} рік, %</th>
           <th rowspan="2" class="grp-plan">Кінцевий результат</th>
         </tr>
         <tr class="sub">
@@ -1482,7 +1555,7 @@ def _build_rv_goals_table_html(df):
 
 def _render_rv_goals_year(strat_df, monitoring_df, year):
     st.markdown(_RV_GOALS_CSS, unsafe_allow_html=True)
-    df_full = build_rv_goals_table(strat_df, monitoring_df, year)
+    df_full = _annual_rv_goals(strat_df, monitoring_df, year)
     if df_full.empty:
         st.info("Немає стратегічних цілей для відображення.")
         return
@@ -1509,7 +1582,7 @@ def _render_rv_goals_year(strat_df, monitoring_df, year):
         ),
     ])
     st.markdown(
-        f'<div class="kpi-grid" style="grid-template-columns:repeat(7,1fr);">{kpis}</div>',
+        f'<div class="mio-calculation-kpis kpi-grid" style="grid-template-columns:repeat(7,1fr);">{kpis}</div>',
         unsafe_allow_html=True
     )
 
@@ -1565,22 +1638,25 @@ def _render_rv_goals_year(strat_df, monitoring_df, year):
     if df.empty:
         st.info("За обраними фільтрами нічого не знайдено.")
     else:
-        st.markdown(_build_rv_goals_table_html(df), unsafe_allow_html=True)
+        st.markdown(_build_rv_goals_table_html(df, year), unsafe_allow_html=True)
 
     # ── Експорт ──
-    csv = df_full.copy()
-    for col in RV_PERIOD_COLS:
-        csv[col] = csv[col].map(lambda v: _rv_fmt_pct(v) if isinstance(v, (int, float)) else v)
-    csv["Тип"] = csv["Тип"].map({"goal": "Стратегічна ціль", "task": "Завдання"})
-    csv = csv.rename(columns={
-        "Бал · I кв":  "Виконання I кв, %",
-        "Бал · I пів": "Виконання I пів, %",
-        "Бал · 9 міс": "Виконання 9 міс, %",
-        "Бал · РІК":   "Виконання за РІК, %",
-    })
+    def build_csv_export():
+        csv = df_full.copy()
+        for col in RV_PERIOD_COLS:
+            csv[col] = csv[col].map(lambda v: _rv_fmt_pct(v) if isinstance(v, (int, float)) else v)
+        csv["Тип"] = csv["Тип"].map({"goal": "Стратегічна ціль", "task": "Завдання"})
+        csv = csv.rename(columns={
+            "Бал · I кв":  "Виконання I кв, %",
+            "Бал · I пів": "Виконання I пів, %",
+            "Бал · 9 міс": "Виконання 9 міс, %",
+            "Бал · РІК":   "Виконання за РІК, %",
+        })
+        return csv.to_csv(index=False).encode('utf-8-sig')
+
     st.download_button(
         f"⬇️ Завантажити таблицю за {year} рік (CSV)",
-        data=csv.to_csv(index=False).encode("utf-8-sig"),
+        data=build_csv_export,
         file_name=f"РВ_СЦ_Завдання_{year}.csv",
         mime="text/csv",
         key=f"rvg_dl_{year}",
@@ -1588,33 +1664,8 @@ def _render_rv_goals_year(strat_df, monitoring_df, year):
     )
 
 
-def render_mode_rv_goals(strat_df, monitoring_df, years):
-    st.markdown('<div class="section-card">', unsafe_allow_html=True)
-    st.markdown(
-        '<div class="section-title">РВ (СЦ, Завдання) · розрахунок виконання за цілями та завданнями</div>',
-        unsafe_allow_html=True
-    )
-    st.markdown(
-        "<div style='font-size:13px;color:#61708A;margin-bottom:8px;line-height:1.5;'>"
-        "Бали виконання агрегуються вгору з режиму <b>«РВ (Заходи)»</b> за ієрархією кодів: "
-        "<b>завдання</b> = середнє балів його <b>заходів</b>, <b>стратегічна ціль</b> = середнє балів її "
-        "<b>завдань</b> (дворівнева агрегація). Стани <b>«х»</b> (не настав час) і <b>«в/а»</b> "
-        "(втратило актуальність) у середнє <u>не входять</u>. "
-        "<b>Кінцевий результат</b> класифікує бал за РІК: <b>= 100%</b> — виконано; "
-        "<b>75–100%</b> — частково; <b>«х»</b> — не настав час; інакше — не виконано."
-        "</div>",
-        unsafe_allow_html=True
-    )
-    with st.expander("🧮 Формули цього режиму (реальні + простими словами)"):
-        render_formula_box("РВ (СЦ, Завдання) — 3 формули", FORMULA_RV_GOALS)
-    if len(years) == 1:
-        _render_rv_goals_year(strat_df, monitoring_df, years[0])
-    else:
-        ytabs = st.tabs([f"{y} рік" for y in years])
-        for tab, y in zip(ytabs, years):
-            with tab:
-                _render_rv_goals_year(strat_df, monitoring_df, y)
-    st.markdown('</div>', unsafe_allow_html=True)
+def render_mode_rv_goals(strat_df, monitoring_df, year):
+    _render_rv_goals_year(strat_df, monitoring_df, year)
 
 
 # ============================================================
@@ -1748,50 +1799,28 @@ def _build_mio_gt_table_html(df, years):
     return head + "".join(body) + "</tbody></table></div>"
 
 
-def render_mode_mio_gt(strat_df, monitoring_df, years):
-    st.markdown('<div class="section-card">', unsafe_allow_html=True)
-    st.markdown(
-        '<div class="section-title">МіО цілі/завдання · моніторинг та оцінка індикаторів</div>',
-        unsafe_allow_html=True
-    )
-    st.markdown(
-        "<div style='font-size:13px;color:#61708A;margin-bottom:8px;line-height:1.5;'>"
-        "Для кожного показника цілі/завдання — звітні факти (2021/2024/2025), факт за "
-        "роки 2026–2029 (з погоджених подань), <b>зміна до попереднього року</b> та "
-        "<b>оцінка прогресу у досягненні цільового орієнтиру на кінець 2028</b>. "
-        "У розрахунку враховано напрям зміни та тип показника.</div>",
-        unsafe_allow_html=True
-    )
-    with st.expander("🧮 Формули цього режиму (реальні + простими словами)"):
-        render_formula_box(
-            "Зміна і прогрес індикаторів",
-            FORMULA_MIO_GT,
-            note="Пороги прогресу: 20%, 50% і 90%. Орієнтир 2034 року наведено довідково.",
-        )
+def render_mode_mio_gt(strat_df, monitoring_df, year):
     st.markdown(_MIO_GT_CSS, unsafe_allow_html=True)
 
-    df = build_mio_goals_tasks_table(strat_df, monitoring_df)
+    df = _annual_indicators(strat_df, monitoring_df, year)
     if df.empty:
         st.info("Немає цілей/завдань з показниками для відображення.")
-        st.markdown('</div>', unsafe_allow_html=True)
         return
 
     goals_df = df[df["Рівень"] == "goal"]
     tasks_df = df[df["Рівень"] == "task"]
     n_goals = goals_df["Код"].nunique()
     n_tasks = tasks_df["Код"].nunique()
-    primary = sorted([y for y in _MIO_GT_YEARS if y in years]) or [_MIO_GT_YEARS[0]]
-    py = primary[0]
-    nums = [v for v in df[f"Оцінка {py}"] if isinstance(v, (int, float))]
+    nums = [v for v in df[f"Оцінка {year}"] if isinstance(v, (int, float))]
     avg = sum(nums) / len(nums) if nums else None
     avg_lbl = f"{avg:.2f}%" if avg is not None else "—"
 
     st.markdown(
-        '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:6px 0 12px;">'
+        '<div class="mio-calculation-kpis" style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:6px 0 12px;">'
         + kpi_card("Стратегічних цілей", n_goals, "blue")
         + kpi_card("Завдань", n_tasks, "teal")
         + kpi_card("Показників усього", len(df), "gray")
-        + kpi_card(f"Середня оцінка · {py}", avg_lbl, "green")
+        + kpi_card(f"Середня оцінка · {year}", avg_lbl, "green")
         + '</div>',
         unsafe_allow_html=True
     )
@@ -1807,26 +1836,24 @@ def render_mode_mio_gt(strat_df, monitoring_df, years):
         unsafe_allow_html=True
     )
 
-    st.markdown(_build_mio_gt_table_html(df, primary), unsafe_allow_html=True)
+    st.markdown(_build_mio_gt_table_html(df, [year]), unsafe_allow_html=True)
 
     # ── Експорт ──
-    csv = df.copy()
-    for y in _MIO_GT_YEARS:
-        csv[f"Зміна {y}"] = csv[f"Зміна {y}"].map(
-            lambda v: _mio_gt_fmt_pct(v) if isinstance(v, (int, float)) else v)
-        csv[f"Оцінка {y}"] = csv[f"Оцінка {y}"].map(
-            lambda v: _mio_gt_fmt_pct(v) if isinstance(v, (int, float)) else v)
-    csv["Рівень"] = csv["Рівень"].map({"goal": "Стратегічна ціль", "task": "Завдання"})
+    def build_csv_export():
+        csv = _indicator_year_columns(df, year)
+        for col in (f"Зміна {year}", f"Оцінка {year}"):
+            csv[col] = csv[col].map(lambda v: _mio_gt_fmt_pct(v) if isinstance(v, (int, float)) else v)
+        csv["Рівень"] = csv["Рівень"].map({"goal": "Стратегічна ціль", "task": "Завдання"})
+        return csv.to_csv(index=False).encode('utf-8-sig')
+
     st.download_button(
         "⬇️ Завантажити таблицю «МіО цілі/завдання» (CSV)",
-        data=csv.to_csv(index=False).encode("utf-8-sig"),
-        file_name="МіО_цілі_завдання.csv",
+        data=build_csv_export,
+        file_name=f"МіО_цілі_завдання_{year}.csv",
         mime="text/csv",
         key="mio_gt_dl",
         on_click="ignore",
     )
-
-    st.markdown('</div>', unsafe_allow_html=True)
 
 
 # ============================================================
@@ -1848,22 +1875,6 @@ def _int_level(val):
     return "s-dark", "⚫"
 
 
-def _int_fact_cell(val):
-    t = raw_value(val)
-    if not t or t.lower() in ("nan", "none"):
-        return '<td class="int-fact int-empty">·</td>'
-    return f'<td class="int-fact">{_esc(t)}</td>'
-
-
-def _int_h_cell(val):
-    """Комірка «Оцінка прогресу, %» (Excel H). 0/текст → «х»."""
-    hv = _int_h_value(val)
-    if hv is not None:
-        cls, dot = _int_level(hv)
-        return f'<td><span class="int-pill {cls}">{dot} {hv:.2f}%</span></td>'
-    return '<td><span class="int-pill s-na" title="Дані відсутні">х</span></td>'
-
-
 def _int_comp_cell(val, css):
     """Комірка компонента (заходи/завдання/прогрес цілі) — без світлофора."""
     if _int_is_num(val):
@@ -1878,37 +1889,8 @@ def _int_integral_cell(val):
     return f'<td class="int-final-td"><span class="int-final int-na">{_esc(val) or "·"}</span></td>'
 
 
-def _int_anchor_cell(row):
-    code = _esc(row["Код"])
-    owner = _esc(row["Власник"])
-    indicator = _esc(row["Індикатор"])
-    unit = _esc(row["Од. виміру"])
-    is_goal = row["Рівень"] == "goal"
-    badge_cls = "mgt-tag-goal" if is_goal else "mgt-tag-task"
-    badge = "Ціль" if is_goal else "Завд."
-    tags = f'<span class="tag {badge_cls}" title="{owner}">{badge} {code}</span>'
-    if unit:
-        tags += f'<span class="tag tag-unit" title="Одиниця виміру">{unit}</span>'
-    owner_html = f'<div class="m-name" title="{owner}">{owner}</div>' if owner else ""
-    return (
-        '<td class="m-anchor">'
-        f'<div class="m-codeline"><span class="m-code">{code}</span>{tags}</div>'
-        f'{owner_html}'
-        f'<div class="m-ind" title="{indicator}">{indicator}</div>'
-        '</td>'
-    )
-
-
 _INT_CSS = """
 <style>
-.int-pill { display:inline-flex; align-items:center; gap:5px; font-weight:800;
-  font-variant-numeric:tabular-nums; padding:3px 9px; border-radius:999px;
-  font-size:12px; border:1px solid transparent; white-space:nowrap; }
-.int-pill.s-green { background:#E4F5EC; color:#0C713A; border-color:#1E9E57; }
-.int-pill.s-amber { background:#FDF3D8; color:#8A6400; border-color:#FDF3D8; }
-.int-pill.s-red   { background:#FBE5E5; color:#DC4A4A; border-color:#DC4A4A; }
-.int-pill.s-dark  { background:#ecedf2; color:#61708A; border-color:#DCE4F0; }
-.int-pill.s-na    { background:transparent; color:#8A96A8; border:none; font-weight:700; }
 .int-comp { font-weight:700; font-variant-numeric:tabular-nums; font-size:12px;
   padding:2px 7px; border-radius:6px; white-space:nowrap; }
 .int-comp.c-i { color:#005BBB; background:#EAF1FF; }
@@ -1923,159 +1905,79 @@ _INT_CSS = """
 .int-final.s-red   { background:#FBE5E5; color:#DC4A4A; border-color:#DC4A4A; }
 .int-final.s-dark  { background:#DCE4F0; color:#61708A; border-color:#DCE4F0; }
 .int-final.int-na  { background:transparent; color:#8A96A8; border:none; }
-.mio-table td.int-fact { font-variant-numeric:tabular-nums; font-weight:700; color:#132238; }
-.mio-table td.int-empty { color:#DCE4F0; font-weight:600; }
 .mio-table td.int-final-td { background:#F7F9FC; }
-.mio-table thead .grp-int { background:#032A63; color:#fff; }
-.mio-table thead .sub-int { background:#EAF1FF; color:#61708A; font-size:10.5px; }
-.mio-table thead .sub-int.col-final { background:#DCE4F0; font-weight:800; color:#032A63; }
-.int-weights { display:flex; flex-wrap:wrap; gap:14px; margin:4px 0 12px;
-  font-size:12px; color:#61708A; }
-.int-weights b { font-weight:800; }
-.int-formula { font-size:12.5px; color:#032A63; background:#EAF1FF; border:1px solid #BFD3F2;
-  border-radius:8px; padding:8px 12px; margin:2px 0 12px; font-variant-numeric:tabular-nums; }
 </style>
 """
 
 
-def _build_int_table_html(rows_df, years):
-    yrs = [y for y in _MIO_GT_YEARS if y in years] or [_MIO_GT_YEARS[0]]
-
-    grp = ('<tr class="grp">'
-           '<th class="m-anchor sticky-h" rowspan="2">Ціль / Завдання · показник</th>')
-    sub = '<tr class="sub">'
-    for y in yrs:
-        grp += f'<th colspan="6" class="grp-int">{y} рік</th>'
-        sub += ('<th class="sub-int">Факт</th>'
-                '<th class="sub-int">Прогрес,&nbsp;%</th>'
-                '<th class="sub-int">Заходи 20%</th>'
-                '<th class="sub-int">Завдання 30%</th>'
-                '<th class="sub-int">Прогрес&nbsp;Цілі 50%</th>'
-                '<th class="sub-int col-final">ІНТЕГРАЛ</th>')
-    grp += '</tr>'
-    sub += '</tr>'
-
-    head = f'<div class="mio-tablewrap"><table class="mio-table"><thead>{grp}{sub}</thead><tbody>'
-
+def _build_int_table_html(goals_df, year):
+    header = (
+        '<div class="mio-tablewrap"><table class="mio-table mio-integral-table">'
+        '<thead><tr class="grp">'
+        '<th class="m-anchor sticky-h">Стратегічна ціль</th>'
+        '<th>Виконання заходів · 20%</th><th>Оцінка завдань · 30%</th>'
+        '<th>Прогрес цілі · 50%</th>'
+        f'<th class="grp-year">Інтегральна оцінка за {year} рік</th>'
+        '</tr></thead><tbody>'
+    )
     body = []
-    for _, r in rows_df.iterrows():
-        tr_cls = "rv-goal-row" if r["Рівень"] == "goal" else "rv-task-row"
-        cells = _int_anchor_cell(r)
-        for y in yrs:
-            cells += _int_fact_cell(r[f"fact_{y}"])
-            cells += _int_h_cell(r[f"h_{y}"])
-            cells += _int_comp_cell(r[f"i_{y}"], "c-i")
-            cells += _int_comp_cell(r[f"j_{y}"], "c-j")
-            cells += _int_comp_cell(r[f"k_{y}"], "c-k")
-            cells += _int_integral_cell(r[f"int_{y}"])
-        body.append(f'<tr class="{tr_cls}">{cells}</tr>')
-
-    return head + "".join(body) + "</tbody></table></div>"
-
-
-def render_mode_integral(strat_df, monitoring_df, years):
-    st.markdown('<div class="section-card">', unsafe_allow_html=True)
-    st.markdown(
-        '<div class="section-title">Інт_Оцінка · інтегральна оцінка виконання цілей стратплану</div>',
-        unsafe_allow_html=True
-    )
-    st.markdown(
-        "<div style='font-size:13px;color:#61708A;margin-bottom:8px;line-height:1.5;'>"
-        "Зважена оцінка <b>20/30/50</b>, що зводить три попередні режими докупи на рівні "
-        "<b>стратегічної цілі</b>. Кожен рядок — показник цілі/завдання; надблок — рік. "
-        "<b>Факт</b> і <b>оцінка прогресу</b> підтягуються з «<b>МіО цілі/завдання</b>», "
-        "<b>оцінка виконання заходів</b> — з «<b>РВ (СЦ, Завдання)</b>» (бал за РІК). "
-        "Компоненти стоять на рядку-якорі відповідного рівня; інтеграл — лише на цілі."
-        "</div>",
-        unsafe_allow_html=True
-    )
-    st.markdown(_MIO_GT_CSS, unsafe_allow_html=True)
-    st.markdown(_INT_CSS, unsafe_allow_html=True)
-    st.markdown(
-        '<div class="int-formula">Інтегральна оцінка цілі = '
-        '<b>0.20</b>·(зведена оцінка виконання заходів) + '
-        '<b>0.30</b>·(середня оцінка виконання завдань по індикаторах) + '
-        '<b>0.50</b>·(оцінка прогресу по індикаторах цілі)</div>',
-        unsafe_allow_html=True
-    )
-    with st.expander("🧮 Формули цього режиму (реальні + простими словами)"):
-        render_formula_box(
-            "Інтегральна оцінка та її складові",
-            FORMULA_INTEGRAL,
-            note="Якщо хоча б однієї складової бракує, інтегральна оцінка має позначку «х».",
+    for _, goal in goals_df.iterrows():
+        code, name = _esc(goal["Код"]), _esc(goal["Ціль"])
+        cells = (
+            f'<td class="m-anchor"><div class="m-code">{code}</div>'
+            f'<div class="m-name" title="{name}">{name}</div></td>'
+            + _int_comp_cell(goal[f"Заходи {year}"], "c-i")
+            + _int_comp_cell(goal[f"Завдання {year}"], "c-j")
+            + _int_comp_cell(goal[f"Прогрес {year}"], "c-k")
+            + _int_integral_cell(goal[f"Інтеграл {year}"])
         )
+        body.append(f"<tr>{cells}</tr>")
+    return header + "".join(body) + "</tbody></table></div>"
 
-    rows_df, goals_df = build_integral_table(strat_df, monitoring_df)
-    if rows_df.empty:
+
+def render_mode_integral(strat_df, monitoring_df, year):
+    st.markdown(_INT_CSS, unsafe_allow_html=True)
+
+    rows_df, goals_df = _annual_integral(strat_df, monitoring_df, years=[year])
+    if goals_df.empty:
         st.info("Немає цілей/завдань з показниками для інтегральної оцінки.")
-        st.markdown('</div>', unsafe_allow_html=True)
         return
 
-    primary = sorted([y for y in _MIO_GT_YEARS if y in years]) or [_MIO_GT_YEARS[0]]
-    py = primary[0]
     n_goals = goals_df["Код"].nunique()
     n_tasks = rows_df[rows_df["Рівень"] == "task"]["Код"].nunique()
-    int_vals = [v for v in goals_df[f"Інтеграл {py}"] if _int_is_num(v)]
+    int_vals = [v for v in goals_df[f"Інтеграл {year}"] if _int_is_num(v)]
     avg_int = sum(int_vals) / len(int_vals) if int_vals else None
     on_track = sum(1 for v in int_vals if v >= 80)
 
     st.markdown(
-        '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:6px 0 12px;">'
+        '<div class="mio-calculation-kpis" style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:6px 0 12px;">'
         + kpi_card("Стратегічних цілей", n_goals, "blue")
         + kpi_card("Завдань", n_tasks, "teal")
-        + kpi_card(f"Середній інтеграл · {py}",
+        + kpi_card(f"Середній інтеграл · {year}",
                    _int_fmt_pct(avg_int) if avg_int is not None else "—", "green")
-        + kpi_card(f"Цілей 🟢 ≥80% · {py}", f"{on_track} / {n_goals}", "gray")
+        + kpi_card(f"Цілей 🟢 ≥80% · {year}", f"{on_track} / {n_goals}", "gray")
         + '</div>',
         unsafe_allow_html=True
     )
 
-    st.markdown(
-        '<div class="int-weights">'
-        '<span><b>Факт</b> — фактичне значення показника (з МіО)</span>'
-        '<span><b>Прогрес, %</b> — оцінка прогресу у досягненні (порожня оцінка → «х»)</span>'
-        '<span><b>🟢 ≥80%</b> · <b>🟡 50–79%</b> · <b>🔴 20–49%</b> · <b>⚫ &lt;20%</b></span>'
-        '</div>',
-        unsafe_allow_html=True
-    )
+    st.markdown(_build_int_table_html(goals_df, year), unsafe_allow_html=True)
 
-    st.markdown(_build_int_table_html(rows_df, primary), unsafe_allow_html=True)
+    def build_csv_export():
+        columns = ["Код", "Ціль", f"Заходи {year}", f"Завдання {year}",
+                   f"Прогрес {year}", f"Інтеграл {year}"]
+        csv = goals_df[columns].copy()
+        for col in columns[2:]:
+            csv[col] = csv[col].map(lambda value: _int_fmt_pct(value) if _int_is_num(value) else raw_value(value))
+        return csv.to_csv(index=False).encode("utf-8-sig")
 
-    # ── Підсумок по цілях (компактно, для всіх обраних років) ──
-    with st.expander("📊 Підсумок по стратегічних цілях (інтеграл і компоненти)", expanded=False):
-        view = goals_df.copy()
-        cols = ["Код", "Ціль"]
-        for y in primary:
-            for pref in (f"Заходи {y}", f"Завдання {y}", f"Прогрес {y}", f"Інтеграл {y}"):
-                view[pref] = view[pref].map(lambda v: _int_fmt_pct(v) if _int_is_num(v) else raw_value(v) or "х")
-                cols.append(pref)
-        render_readonly_table(view[cols])
-
-    # ── Експорт ──
-    csv = rows_df.copy()
-    for y in _MIO_GT_YEARS:
-        for pref in (f"h_{y}", f"i_{y}", f"j_{y}", f"k_{y}", f"int_{y}"):
-            csv[pref] = csv[pref].map(lambda v: _int_fmt_pct(v) if _int_is_num(v) else raw_value(v))
-    csv["Рівень"] = csv["Рівень"].map({"goal": "Стратегічна ціль", "task": "Завдання"})
-    csv = csv.drop(columns=["is_goal_anchor", "is_task_anchor"])
-    rename = {}
-    for y in _MIO_GT_YEARS:
-        rename.update({
-            f"fact_{y}": f"Факт {y}", f"h_{y}": f"Прогрес {y}, %",
-            f"i_{y}": f"Заходи {y} (20%)", f"j_{y}": f"Завдання {y} (30%)",
-            f"k_{y}": f"Прогрес цілі {y} (50%)", f"int_{y}": f"ІНТЕГРАЛ {y}",
-        })
-    csv = csv.rename(columns=rename)
     st.download_button(
         "⬇️ Завантажити «Інт_Оцінка» (CSV)",
-        data=csv.to_csv(index=False).encode("utf-8-sig"),
-        file_name="Інтегральна_оцінка.csv",
+        data=build_csv_export,
+        file_name=f"Інтегральна_оцінка_{year}.csv",
         mime="text/csv",
         key="int_dl",
         on_click="ignore",
     )
-
-    st.markdown('</div>', unsafe_allow_html=True)
 
 
 # ============================================================
@@ -2083,7 +1985,6 @@ def render_mode_integral(strat_df, monitoring_df, years):
 # ============================================================
 # Відтворює методику аркуша «МіО Фінансування» еталонної моделі:
 # шапка «Державний бюджет України» → КПКВК + по три річні блоки
-@st.cache_data(show_spinner=False, ttl=300)
 def load_financing_data():
     return load_financing_index()
 
@@ -2148,15 +2049,15 @@ def _fin_elast_cell(val):
             f'title="% фін. виконання ÷ стан виконання заходу, %">{txt}</span></td>')
 
 
-def _build_financing_table_html(df):
+def _build_financing_table_html(df, year):
     """Збирає HTML таблиці режиму «МіО Фінансування»."""
-    head = """
+    head = f"""
     <div class="mio-tablewrap">
     <table class="mio-table">
       <thead>
         <tr class="grp">
           <th class="m-anchor sticky-h" rowspan="2">Захід</th>
-          <th rowspan="2" class="grp-year">Річний стан<br>виконання, %</th>
+          <th rowspan="2" class="grp-year">Виконання за {year} рік, %</th>
           <th colspan="6" class="grp-q">Державний бюджет</th>
           <th colspan="6" class="grp-plan">МТД та інші джерела фінансування</th>
         </tr>
@@ -2201,7 +2102,7 @@ def _build_financing_table_html(df):
 
 
 def _render_financing_year(strat_df, monitoring_df, fin_index, year):
-    df_full = build_financing_table(strat_df, monitoring_df, fin_index, year)
+    df_full = _annual_financing(strat_df, monitoring_df, fin_index, year)
     n_measures_all = int((strat_df["object_type"] == "measure").sum()) if strat_df is not None else 0
     if df_full.empty:
         st.info(
@@ -2227,7 +2128,7 @@ def _render_financing_year(strat_df, monitoring_df, fin_index, year):
             for value, title, color in values
         )
         st.markdown(f"**{label}**")
-        st.markdown(f'<div class="kpi-grid" style="grid-template-columns:repeat(4,1fr);">{cards}</div>',
+        st.markdown(f'<div class="mio-calculation-kpis kpi-grid" style="grid-template-columns:repeat(4,1fr);">{cards}</div>',
                     unsafe_allow_html=True)
 
     if not df_full[["Факт, млрд грн", OTHER_FACT]].notna().any().any():
@@ -2285,21 +2186,24 @@ def _render_financing_year(strat_df, monitoring_df, fin_index, year):
     if df.empty:
         st.info("За обраними фільтрами заходів не знайдено.")
     else:
-        st.markdown(_build_financing_table_html(df), unsafe_allow_html=True)
+        st.markdown(_build_financing_table_html(df, year), unsafe_allow_html=True)
 
     # ── Експорт ──
-    csv = df.drop(columns=["Стратегічна ціль", "Завдання", "Індикатор", "Од. виміру"]).copy()
-    for column in ("% виконання", OTHER_PCT, "Стан виконання заходу, %"):
-        csv[column] = csv[column].map(
-            lambda value: f"{value:.1f}".replace(".", ",") + "%" if numeric_percent(value) is not None else value
-        )
-    for column in ("Коефіцієнт еластичності", OTHER_ELASTICITY):
-        csv[column] = csv[column].map(
-            lambda value: f"{value:.2f}".replace(".", ",") if numeric_percent(value) is not None else ""
-        )
+    def build_csv_export():
+        csv = df.drop(columns=["Стратегічна ціль", "Завдання", "Індикатор", "Од. виміру"]).copy()
+        for column in ("% виконання", OTHER_PCT, "Стан виконання заходу, %"):
+            csv[column] = csv[column].map(
+                lambda value: f"{value:.1f}".replace(".", ",") + "%" if numeric_percent(value) is not None else value
+            )
+        for column in ("Коефіцієнт еластичності", OTHER_ELASTICITY):
+            csv[column] = csv[column].map(
+                lambda value: f"{value:.2f}".replace(".", ",") if numeric_percent(value) is not None else ""
+            )
+        return csv.to_csv(index=False).encode('utf-8-sig')
+
     st.download_button(
         f"⬇️ Завантажити фінансування за {year} рік (CSV)",
-        data=csv.to_csv(index=False).encode("utf-8-sig"),
+        data=build_csv_export,
         file_name=f"МіО_Фінансування_{year}.csv",
         mime="text/csv",
         key=f"fin_dl_{year}",
@@ -2307,36 +2211,8 @@ def _render_financing_year(strat_df, monitoring_df, fin_index, year):
     )
 
 
-def render_mode_financing(strat_df, monitoring_df, years):
-    st.markdown('<div class="section-card">', unsafe_allow_html=True)
-    st.markdown(
-        '<div class="section-title">МіО Фінансування · фінансове виконання заходів</div>',
-        unsafe_allow_html=True
-    )
-    st.markdown(
-        "<div style='font-size:13px;color:#61708A;margin-bottom:8px;line-height:1.5;'>"
-        "План і факт у млрд грн показано за держбюджетом та за МТД й іншими джерелами. "
-        "<b>% виконання</b> = Факт ÷ План. "
-        "<b>Стан виконання заходу, %</b> — бал виконання заходу за РІК із режиму "
-        "«РВ (Заходи)». "
-        "<b>Коефіцієнт еластичності</b> = % виконання ÷ Стан виконання заходу "
-        "(≈1 — фінансування пропорційне результату). "
-        "<b>План</b>, КПКВК та джерело беруться з даних app (Страт_матриця), "
-        "<b>Факт</b> — з окремого файлу <b>«БП під моніторинг СП.xlsx»</b>."
-        "</div>",
-        unsafe_allow_html=True
-    )
-    with st.expander("🧮 Формули цього режиму (реальні + простими словами)"):
-        render_formula_box("МіО Фінансування — 3 формули", FORMULA_FINANCING)
-    fin_index = load_financing_data()
-    if len(years) == 1:
-        _render_financing_year(strat_df, monitoring_df, fin_index, years[0])
-    else:
-        ytabs = st.tabs([f"{y} рік" for y in years])
-        for tab, y in zip(ytabs, years):
-            with tab:
-                _render_financing_year(strat_df, monitoring_df, fin_index, y)
-    st.markdown('</div>', unsafe_allow_html=True)
+def render_mode_financing(strat_df, monitoring_df, year):
+    _render_financing_year(strat_df, monitoring_df, load_financing_data(), year)
 
 
 _INFOGR_CSS = """
@@ -2363,7 +2239,8 @@ _INFOGR_CSS = """
 .infogr-axis-bar-bg { height:9px; background:#DBE7F6; border-radius:5px; }
 .infogr-axis-bar-fill { height:100%; border-radius:5px; }
 .infogr-table-wrap { overflow-x:auto; border:1px solid #D2E2F4; border-radius:8px; }
-.infogr-table { width:100%; border-collapse:collapse; table-layout:fixed; font-size:12px;
+.infogr-table-wrap > .infogr-table { display:table !important; max-width:none !important;
+  overflow:visible !important; width:100%; border-collapse:collapse; table-layout:fixed; font-size:12px;
   background:#fff; color:#132238; }
 .infogr-table th { background:#EAF3FF; color:#032A63; font-size:11px; font-weight:800; }
 .infogr-table :is(td, th) { padding:7px 5px; border-bottom:1px solid #DCE4F0;
@@ -2474,22 +2351,24 @@ def render_mode_infogr_sc(strat_df, monitoring_df):
     goals["__code"] = goals["code"].map(raw_value)
     tasks["__code"] = tasks["code"].map(raw_value)
     measures_all["__code"] = measures_all["code"].map(raw_value)
-    goal_codes_sorted = sorted(goals["__code"].unique(), key=code_sort_key)
     goal_name_by_code = {raw_value(r["code"]): raw_value(r["name"]) for _, r in goals.iterrows()}
+    rv_df = _annual_rv_measures(strat_df, monitoring_df, sel_year)
+    active_codes = set(rv_df.get("Захід", ()))
+    measures = measures_all[measures_all["__code"].isin(active_codes)].copy()
+    indicators = _annual_indicators(strat_df, monitoring_df, sel_year, measure_codes=active_codes)
+    eligible = _annual_hierarchy_codes(strat_df, active_codes) | _annual_hierarchy_codes(
+        strat_df, set(indicators.get("Код", ()))
+    )
+    goals = goals[goals["__code"].isin(eligible)]
+    tasks = tasks[tasks["__code"].isin(eligible)]
+    goal_codes_sorted = sorted(goals["__code"].unique(), key=code_sort_key)
     n_goals = len(goal_codes_sorted)
     n_tasks = tasks["__code"].nunique()
-
-    active_mask = measures_all.apply(lambda measure: measure_planned_in_year(measure, sel_year), axis=1)
-    measures = measures_all[active_mask].copy()
     n_measures = measures["__code"].nunique()
     kpkvk_clean = measures["kpkvk"].map(raw_value)
     n_budget_progs = kpkvk_clean.str.findall(r"\b\d{7}\b").explode().nunique()
 
-    active_codes = set(measures["__code"])
-    fin_index = load_financing_data()
-    fin_df = build_financing_table(strat_df, monitoring_df, fin_index, sel_year)
-    if not fin_df.empty:
-        fin_df = fin_df[fin_df["Захід"].map(raw_value).isin(active_codes)]
+    fin_df = _annual_financing(strat_df, monitoring_df, load_financing_data(), sel_year)
     total_plan_bln, _, fin_pct = summarize_financing(fin_df)
     budget_label = (
         f"{total_plan_bln * 1000:,.0f}".replace(",", " ") + " млн грн"
@@ -2512,10 +2391,8 @@ def render_mode_infogr_sc(strat_df, monitoring_df):
             unsafe_allow_html=True,
         )
 
-    rv_df = build_rv_measures_table(strat_df, monitoring_df, sel_year)
     done_by_goal = {}
     if not rv_df.empty:
-        rv_df = rv_df[rv_df["Захід"].map(raw_value).isin(active_codes)].copy()
         rv_df["__goal_code"] = rv_df["Захід"].map(
             lambda c: next((g for g in goal_codes_sorted if raw_value(c).startswith(g)), "")
         )
@@ -2523,7 +2400,7 @@ def render_mode_infogr_sc(strat_df, monitoring_df):
             done_by_goal[gcode] = int((grp["Кінцевий результат"] == "Виконано").sum())
 
     radar_years = [year for year in PLAN_YEARS if year <= sel_year]
-    _, goals_int_df = build_integral_table(strat_df, monitoring_df, years=radar_years)
+    _, goals_int_df = _annual_integral(strat_df, monitoring_df, years=radar_years)
     goals_by_code = goals_int_df.set_index("Код") if not goals_int_df.empty else pd.DataFrame()
     series_by_year = {
         year: [numeric_percent(value) for value in
@@ -2647,8 +2524,13 @@ def render_mode_infogr_sczz(strat_df, monitoring_df):
     goal_codes_sorted = sorted(goals["__code"].unique(), key=code_sort_key)
     goal_name_by_code = {raw_value(r["code"]): raw_value(r["name"]) for _, r in goals.iterrows()}
 
+    rv_all = _annual_rv_measures(strat_df, monitoring_df, sel_year)
+    active_codes = set(rv_all.get("Захід", ()))
+    mio_table = _annual_indicators(strat_df, monitoring_df, sel_year, measure_codes=active_codes)
+    eligible = _annual_hierarchy_codes(strat_df, active_codes | set(mio_table.get("Код", ())))
+    goal_codes_sorted = [code for code in goal_codes_sorted if code in eligible]
     if not goal_codes_sorted:
-        st.info("Немає даних стратегічних цілей.")
+        st.info("Немає даних стратегічних цілей за обраний рік.")
         return sel_year
 
     with goal_col:
@@ -2662,31 +2544,28 @@ def render_mode_infogr_sczz(strat_df, monitoring_df):
         unsafe_allow_html=True,
     )
 
-    active_mask = measures_all.apply(lambda measure: measure_planned_in_year(measure, sel_year), axis=1)
-    measures_active = measures_all[active_mask].copy()
+    measures_active = measures_all[measures_all["__code"].isin(active_codes)].copy()
     g_measures = measures_active[measures_active["__code"].str.startswith(sel_goal)].copy()
-    g_tasks = tasks[tasks["__code"].str.startswith(sel_goal)].copy()
+    g_tasks = tasks[tasks["__code"].str.startswith(sel_goal) & tasks["__code"].isin(eligible)].copy()
 
     n_measures = g_measures["__code"].nunique()
-    goal_plan = measures_all[measures_all["__code"].str.startswith(sel_goal)]
     depts = {
-        code for value in goal_plan[["resp_main", "resp_co_1", "resp_co_2"]].to_numpy().flat
+        code for value in g_measures.reindex(columns=["resp_main", "resp_co_1", "resp_co_2"]).to_numpy().flat
         for code in split_department_indices(value)
     }
     n_npa = len(canonical_documents(g_measures))
 
-    rv_df_goal = build_rv_measures_table(strat_df, monitoring_df, sel_year)
+    rv_df_goal = rv_all
     if not rv_df_goal.empty:
         rv_df_goal = rv_df_goal[rv_df_goal["Захід"].map(raw_value).isin(set(g_measures["__code"]))]
 
-    hierarchy = build_rv_goals_table(strat_df, monitoring_df, sel_year)
+    hierarchy = _annual_rv_goals(strat_df, monitoring_df, sel_year, measure_results=rv_all)
     hierarchy_scores = {
         row["Код"]: numeric_percent(row["Бал · РІК"])
         for _, row in hierarchy.iterrows()
     }
-    mio_table = build_mio_goals_tasks_table(strat_df, monitoring_df)
-    integral_rows, goals_int_df = build_integral_table(
-        strat_df, monitoring_df, indicators=mio_table,
+    integral_rows, goals_int_df = _annual_integral(
+        strat_df, monitoring_df,
         hierarchy_results={sel_year: hierarchy}, years=[sel_year],
     )
     goal_result = {}
@@ -2815,7 +2694,7 @@ def _mio_year_facts(strat_df, monitoring_df, year: int) -> dict:
     facts = {"year": year, "total": 0, "done": 0, "partial": 0,
              "notdone": 0, "excluded": 0, "score": None}
     try:
-        rv = build_rv_measures_table(strat_df, monitoring_df, year)
+        rv = _annual_rv_measures(strat_df, monitoring_df, year)
     except Exception:
         return facts
     if rv is None or rv.empty:
@@ -2936,7 +2815,7 @@ def render_mio_export_block(visible_year, strat_df, monitoring_df, mio_data_mode
                     sheets = {}
                     for y in mio_years:
                         try:
-                            sheets[f"М_заходи {y}"] = build_mio_measures_table(
+                            sheets[f"М_заходи {y}"] = _annual_mio_measures(
                                 strat_df, monitoring_df, y)
                         except Exception as exc:
                             show_warning(
@@ -2944,7 +2823,7 @@ def render_mio_export_block(visible_year, strat_df, monitoring_df, mio_data_mode
                                 "Формування аркуша М_заходи для експорту МіО",
                             )
                         try:
-                            sheets[f"РВ Заходи {y}"] = build_rv_measures_table(
+                            sheets[f"РВ Заходи {y}"] = _annual_rv_measures(
                                 strat_df, monitoring_df, y)
                         except Exception as exc:
                             show_warning(
@@ -2952,7 +2831,7 @@ def render_mio_export_block(visible_year, strat_df, monitoring_df, mio_data_mode
                                 "Формування аркуша РВ Заходи для експорту МіО",
                             )
                         try:
-                            sheets[f"РВ СЦ Завдання {y}"] = build_rv_goals_table(
+                            sheets[f"РВ СЦ Завдання {y}"] = _annual_rv_goals(
                                 strat_df, monitoring_df, y)
                         except Exception as exc:
                             show_warning(
@@ -2960,20 +2839,21 @@ def render_mio_export_block(visible_year, strat_df, monitoring_df, mio_data_mode
                                 "Формування аркуша РВ СЦ Завдання для експорту МіО",
                             )
                     try:
-                        _gt_df = build_mio_goals_tasks_table(
-                            strat_df, monitoring_df)
-                        if _gt_df is not None and not _gt_df.empty:
-                            sheets["МіО СЦ-Завдання"] = _gt_df
+                        indicators = build_mio_goals_tasks_table(strat_df, monitoring_df)
+                        for y in mio_years:
+                            _gt_df = _annual_indicators(
+                                strat_df, monitoring_df, y, indicators=indicators,
+                            )
+                            if not _gt_df.empty:
+                                sheets[f"МіО СЦ-Завдання {y}"] = _indicator_year_columns(_gt_df, y)
                     except Exception as exc:
                         show_warning(
                             "Аркуш «МіО СЦ-Завдання» не сформовано.", exc,
                             "Формування аркуша МіО СЦ-Завдання",
                         )
                     try:
-                        _rows_df, _goals_df = build_integral_table(
+                        _, _goals_df = _annual_integral(
                             strat_df, monitoring_df, years=tuple(mio_years))
-                        if _rows_df is not None and not _rows_df.empty:
-                            sheets["Інт_Оцінка (детально)"] = _rows_df
                         if _goals_df is not None and not _goals_df.empty:
                             sheets["Інт_Оцінка (цілі)"] = _goals_df
                     except Exception as exc:
@@ -2985,7 +2865,7 @@ def render_mio_export_block(visible_year, strat_df, monitoring_df, mio_data_mode
                     try:
                         _fin_index = load_financing_data()
                         for y in mio_years:
-                            _fin_df = build_financing_table(
+                            _fin_df = _annual_financing(
                                 strat_df, monitoring_df, _fin_index, y)
                             if _fin_df is not None and not _fin_df.empty:
                                 sheets[f"Фінансування {y}"] = _fin_df
@@ -3043,7 +2923,7 @@ def render_mio_export_block(visible_year, strat_df, monitoring_df, mio_data_mode
 
                     for y in mio_years:
                         try:
-                            rvg = build_rv_goals_table(strat_df, monitoring_df, y)
+                            rvg = _annual_rv_goals(strat_df, monitoring_df, y)
                         except Exception:
                             rvg = None
                         if rvg is None or rvg.empty:
@@ -3142,6 +3022,64 @@ def render_mio_export_block(visible_year, strat_df, monitoring_df, mio_data_mode
                     )
 
 
+
+# The approved summaries can be updated here without touching layout or formulas.
+_MIO_CALCULATION_HEADERS = {
+    MODE_MZAHODY: (
+        'М_заходи · моніторинг виконання заходів',
+        'Тут видно, що зроблено за кожним заходом протягом року, наскільки виконано річний план і чи дотримано строків.',
+        'М_заходи — 2 формули', FORMULA_MZAHODY, None,
+    ),
+    MODE_RV_MEAS: (
+        'РВ (Заходи) · розрахунок виконання заходів',
+        'Тут видно, на скільки відсотків виконано кожен захід за квартал, півріччя, дев’ять місяців і весь рік.',
+        'РВ (Заходи): періоди та річний результат', FORMULA_RV_MEAS, None,
+    ),
+    MODE_RV_GOALS: (
+        'РВ (СЦ, Завдання) · розрахунок виконання за цілями та завданнями',
+        'Тут видно, як виконання окремих заходів складається в загальний результат за кожним завданням і стратегічною ціллю.',
+        'РВ (СЦ, Завдання) — 3 формули', FORMULA_RV_GOALS, None,
+    ),
+    MODE_MIO_GT: (
+        'МіО цілі/завдання · моніторинг та оцінка індикаторів',
+        'Тут видно фактичні значення показників, їхню зміну проти попереднього року та прогрес у досягненні цільового орієнтира.',
+        'Зміна і прогрес індикаторів', FORMULA_MIO_GT, 'Пороги прогресу: 20%, 50% і 90%. Орієнтир 2034 року наведено довідково.',
+    ),
+    MODE_INTEGRAL: (
+        'Інт_Оцінка · інтегральна оцінка виконання цілей стратплану',
+        'Тут кожна стратегічна ціль має одну підсумкову оцінку за рік. Поруч видно, з чого вона складається: виконання заходів, оцінка завдань і прогрес за показниками цілі.',
+        'Інтегральна оцінка та її складові', FORMULA_INTEGRAL, 'Якщо хоча б однієї складової бракує, інтегральна оцінка має позначку «х».',
+    ),
+    MODE_FINANCING: (
+        'МіО Фінансування · фінансове виконання заходів',
+        'Тут видно, скільки коштів запланували й використали за кожним заходом та як це співвідноситься з його виконанням. Держбюджет, міжнародна технічна допомога та інші джерела показані окремо за відповідними групами.',
+        'МіО Фінансування — 3 формули', FORMULA_FINANCING, None,
+    ),
+}
+
+
+def _render_calculation_header(mode):
+    title, description, formula_title, formulas, note = _MIO_CALCULATION_HEADERS[mode]
+    year_key = "mio_calculation_year_choice"
+    year_state = "mio_calculation_year"
+    st.session_state.setdefault(year_state, PLAN_YEARS[0])
+    st.session_state.setdefault(year_key, st.session_state[year_state])
+    with st.container(border=True, key="mio_calculation_header"):
+        details, period = st.columns([5, 1], gap="medium")
+        with details:
+            st.markdown(
+                f'<div class="section-title">{_esc(title)}</div>'
+                f'<div class="mio-mode-description">{description}</div>',
+                unsafe_allow_html=True,
+            )
+        with period:
+            year = st.selectbox("Рік", PLAN_YEARS, key=year_key)
+        with st.expander("🧮 Формули розрахунку"):
+            render_formula_box(formula_title, formulas, note=note)
+    st.session_state[year_state] = year
+    return year
+
+
 @st.fragment
 def render_mio_content():
     # Filtering and switching sections leave the page shell and sidebar intact.
@@ -3236,9 +3174,7 @@ def render_mio_content():
     elif active_mode == MODE_INFOGR_SCZZ:
         visible_year = render_mode_infogr_sczz(strat_df, monitoring_df)
     else:
-        year_col, _ = st.columns([1, 5])
-        with year_col:
-            visible_year = st.selectbox("Рік", PLAN_YEARS, key="mio_calculation_year")
+        visible_year = _render_calculation_header(active_mode)
         render_modes = {
             MODE_MZAHODY: render_mode_mzahody,
             MODE_RV_MEAS: render_mode_rv_meas,
@@ -3247,7 +3183,7 @@ def render_mio_content():
             MODE_INTEGRAL: render_mode_integral,
             MODE_FINANCING: render_mode_financing,
         }
-        render_modes[active_mode](strat_df, monitoring_df, [visible_year])
+        render_modes[active_mode](strat_df, monitoring_df, visible_year)
 
     render_mio_export_block(
         visible_year, strat_df, monitoring_df, mio_data_mode, selected_deputies,

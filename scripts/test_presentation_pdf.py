@@ -451,8 +451,8 @@ def test_dashboard_uses_one_payload_for_browser_and_pdf():
     assert "presentation_slides_by_key(_presentation_payload)" in test_source
 
     mio_source = (ROOT / "pages" / "3_Оцінка_МіО.py").read_text(encoding="utf-8")
-    assert "pdf_bytes = build_legacy_presentation_pdf(" in mio_source
-    assert "pdf_bytes = build_presentation_pdf(" not in mio_source
+    assert "mio_export.build_format(fmt, tables, year, context, infographics=report)" in mio_source
+    assert "build_presentation_pdf(" not in mio_source
 
     for key in (
         '"departments": list(selected_department_indices or [])',

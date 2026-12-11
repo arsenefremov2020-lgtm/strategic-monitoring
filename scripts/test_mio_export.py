@@ -71,3 +71,49 @@ def test_empty_infographic_export_keeps_selected_sheet():
     assert workbook.sheetnames == list(INFOGRAPHICS)
     assert workbook.worksheets[0]["H4"].value == 0
     assert "даних немає" in workbook.worksheets[1]["B4"].value
+
+
+def test_calculation_headers_match_google_sheet_and_stay_on_one_table_in_word():
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    source = {
+        "М_заходи": (16, "Співвідношення Факту і Плану, %", "Стан виконання"),
+        "РВ (Заходи)": (10, "Кінцевий результат", "рік"),
+        "РВ (СЦ, Завдання)": (8, "Стратегічні ЦІЛІ / Завдання / Заходи", "Кінцевий результат"),
+        "МіО цілі/завдання": (15, "Відхилення Факту і цільового орієнтиру", "Цільові орієнтири на кінець 2028 року"),
+        "Інт_Оцінка": (11, "ІНТЕГРАЛЬНА ОЦІНКА", "Зведена оцінка виконання завдань по індикаторам"),
+        "МіО Фінансування": (14, "Державний бюджет України", "МТД та інші джерела фінансування"),
+    }
+    year = 2028
+    tables = {name: pd.DataFrame() for name in source}
+    excel, _, _ = mio_export.build_format("Excel", tables, year, "2028 рік")
+    word, _, _ = mio_export.build_format("DOCX", tables, year, "2028 рік")
+    pdf, _, _ = mio_export.build_format("PDF", tables, year, "2028 рік")
+    book = load_workbook(BytesIO(excel))
+    doc = Document(BytesIO(word))
+    assert len(book.worksheets) == len(doc.tables) == 6
+    assert pdf.startswith(b"%PDF-")
+    for sheet, table, (column_count, *labels) in zip(book, doc.tables, source.values()):
+        assert sheet.max_column == len(table.columns) == column_count
+        assert any("2028" == c.value for row in sheet for c in row)
+        for label in labels:
+            assert any(c.value == label for row in sheet for c in row)
+            assert any(c.text == label for row in table.rows for c in row.cells)
+        assert table.rows[0]._tr.trPr.find(qn("w:tblHeader")) is not None
+    assert "G1:N1" in book["М_заходи"].merged_cells
+    assert "G2:H2" in book["М_заходи"].merged_cells
+
+
+def test_integrated_sheet_keeps_indicator_and_component_values():
+    year = 2026
+    frame = pd.DataFrame([{
+        "Рівень": "goal", "Код": "1.", "Власник": "Назва цілі", "Індикатор": "Показник",
+        "Од. виміру": "од.", f"fact_{year}": 4, f"h_{year}": 0, f"i_{year}": 75,
+        f"j_{year}": 100, f"k_{year}": 40, f"int_{year}": 65,
+    }])
+    raw, _, _ = mio_export.build_format("Excel", {"Інт_Оцінка": frame}, year, "2026 рік")
+    sheet = load_workbook(BytesIO(raw)).active
+    assert [cell.value for cell in sheet[4]] == [
+        "СЦ 1", "1.", "Назва цілі", "Показник", "од.", 4, 0, .75, 1, .4, .65,
+    ]

@@ -361,7 +361,7 @@ def _approved_indicator_index(monitoring_df):
     return index
 
 
-def build_mio_measures_table(strat_df, monitoring_df, year):
+def build_mio_measures_table(strat_df, monitoring_df, year, *, annual_only=False):
     """
     Формує таблицю режиму «М_заходи» за один рік.
 
@@ -380,12 +380,39 @@ def build_mio_measures_table(strat_df, monitoring_df, year):
     mon_index = _approved_monitoring_index(
         monitoring_df, name_map=measure_name_by_code(strat_df))
     plan_col = f"target_{year}"
+    if annual_only:
+        quarters = {qkey for _, qkey in MIO_PERIODS}
+        reported = {
+            code for (code, report_year, quarter), rec in mon_index.items()
+            if report_year == str(year) and quarter in quarters and (
+                normalize_period_status(rec.get("status")) in {ST_DONE, ST_PARTIAL, ST_NOTDONE, ST_OBSOLETE}
+                or raw_value(_submission_fact(rec)).casefold() not in _NO_VALUE
+            )
+        }
+        year_start, year_end = period_number(year, "I"), period_number(year, "IV")
 
     rows = []
     for _, m in measures.iterrows():
         code = raw_value(m.get("code"))
         unit = raw_value(m.get("unit"))
         plan = m.get(plan_col, "")
+        start = m.get("measure_start_date", m.get("start_period"))
+        end = m.get("measure_end_date", m.get("end_period"))
+        actual_end = m.get("actual_completion_date")
+        if annual_only and code not in reported:
+            completion = _date_period(actual_end)
+            start_period, end_period = _date_period(start), _date_period(end)
+            within_known_dates = (
+                (start_period is None or start_period <= year_end)
+                and (end_period is None or end_period >= year_start)
+            )
+            has_target = raw_value(plan).casefold() not in _NO_VALUE
+            planned = within_known_dates and (
+                (start_period is not None and end_period is not None) or has_target
+            )
+            completed_this_year = completion is not None and year_start <= completion <= year_end
+            if not (completed_this_year or (planned and (completion is None or completion >= year_start))):
+                continue
 
         # Квартальні дані з моніторингу (Факт + нормалізований стан)
         period_fact = {}
@@ -406,9 +433,6 @@ def build_mio_measures_table(strat_df, monitoring_df, year):
 
         # Формули Excel: спочатку співвідношення (Q8), потім стан за рік (O8)
         ratio = mio_fact_plan_ratio(unit, s1, s2, s3, year_fact, plan)
-        start = m.get("measure_start_date", m.get("start_period"))
-        end = m.get("measure_end_date", m.get("end_period"))
-        actual_end = m.get("actual_completion_date")
         schedule_status, delay = period_profile(start, end, actual_end, year, "IV")
         start_year = _start_year(start)
         year_status = mio_year_status(
@@ -917,7 +941,8 @@ OTHER_ELASTICITY = "МТД та інші джерела · Коефіцієнт 
 OTHER_NOTE = "МТД та інші джерела · Примітка до плану"
 
 
-def build_financing_table(strat_df, monitoring_df, fin_index, year, *, measure_monitoring=None, measure_results=None):
+def build_financing_table(strat_df, monitoring_df, fin_index, year, *,
+                          measure_monitoring=None, measure_results=None, annual_funding_only=False):
     """One row per measure, with separate amounts and ratios for each source."""
     year = int(year)
     base = measure_monitoring if measure_monitoring is not None else build_mio_measures_table(strat_df, monitoring_df, year)
@@ -935,8 +960,13 @@ def build_financing_table(strat_df, monitoring_df, fin_index, year, *, measure_m
         code = row["Захід"]
         record = finance.funding_record(fin_index, code, year)
         kpkvk, other_source, state, other = finance.annual_funding(measures.get(code, {}), record, year)
-        if not (kpkvk or other_source or state["plan_note"] or other["plan_note"]
-                or any(data[key] is not None for data in (state, other) for key in ("plan_bln", "fact_bln"))):
+        has_annual_funding = any(
+            finance.funding_text(data["plan_note"]) or data["plan_bln"] is not None or data["fact_bln"] is not None
+            for data in (state, other)
+        )
+        if not (has_annual_funding or (not annual_funding_only and (
+            kpkvk or other_source or state["plan_note"] or other["plan_note"]
+        ))):
             continue
         rv_year = rv_year_by_code.get(code, "х")
         state_pct = finance.annual_score_percent(rv_year) if _int_is_num(rv_year) else rv_year

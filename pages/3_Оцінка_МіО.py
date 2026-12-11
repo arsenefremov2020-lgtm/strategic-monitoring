@@ -1906,6 +1906,11 @@ _INT_CSS = """
 .int-final.s-dark  { background:#DCE4F0; color:#61708A; border-color:#DCE4F0; }
 .int-final.int-na  { background:transparent; color:#8A96A8; border:none; }
 .mio-table td.int-final-td { background:#F7F9FC; }
+.mio-integral-table .m-anchor > .int-goal-label {
+  display:grid; grid-template-columns:max-content minmax(0, 1fr);
+  align-items:start; gap:8px; max-height:none; overflow:visible;
+}
+.int-goal-label .m-code { white-space:nowrap; }
 </style>
 """
 
@@ -1924,8 +1929,9 @@ def _build_int_table_html(goals_df, year):
     for _, goal in goals_df.iterrows():
         code, name = _esc(goal["Код"]), _esc(goal["Ціль"])
         cells = (
-            f'<td class="m-anchor"><div class="m-code">{code}</div>'
-            f'<div class="m-name" title="{name}">{name}</div></td>'
+            '<td class="m-anchor"><div class="int-goal-label">'
+            f'<span class="m-code">{code}</span>'
+            f'<span class="m-name">{name}</span></div></td>'
             + _int_comp_cell(goal[f"Заходи {year}"], "c-i")
             + _int_comp_cell(goal[f"Завдання {year}"], "c-j")
             + _int_comp_cell(goal[f"Прогрес {year}"], "c-k")
@@ -3073,7 +3079,7 @@ def _render_calculation_header(mode):
                 unsafe_allow_html=True,
             )
         with period:
-            year = st.selectbox("Рік", PLAN_YEARS, key=year_key)
+            year = st.selectbox("Рік", PLAN_YEARS, key=year_key, label_visibility="collapsed")
         with st.expander("🧮 Формули розрахунку"):
             render_formula_box(formula_title, formulas, note=note)
     st.session_state[year_state] = year

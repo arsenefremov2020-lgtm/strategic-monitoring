@@ -358,6 +358,10 @@ st.markdown("""
 
 @st.fragment
 def render_page_content():
+    notice = st.session_state.pop("my_requests_action_notice", "")
+    if notice:
+        st.success(notice)
+
     df = load_requests()
     strat_df = load_strat_matrix()
 
@@ -1027,8 +1031,8 @@ def render_page_content():
                                 "Email після вибору керівника",
                             )
                         monitoring_data.invalidate_monitoring_cache()
-                        st.success("Заявку направлено обраному керівнику.")
-                        pass  # no explicit rerun: the triggering user action completes in this run
+                        st.session_state["my_requests_action_notice"] = "Заявку направлено обраному керівнику."
+                        st.rerun(scope="fragment")
                     except TransitionRejected as exc:
                         st.error(exc.message)
                     except Exception as exc:
@@ -1172,7 +1176,7 @@ def render_page_content():
                         st.session_state["my_requests_edit_notice_ts"] = now_kyiv().isoformat()
                         st.session_state["my_requests_edit_notice_request_id"] = int(selected_id)
                         monitoring_data.invalidate_monitoring_cache()
-                        pass  # no explicit rerun: the triggering user action completes in this run
+                        st.rerun(scope="fragment")
                     except TransitionRejected as exc:
                         st.error(exc.message)
                     except Exception as exc:
@@ -1215,8 +1219,8 @@ def render_page_content():
                         user=current_user,
                     )
                     monitoring_data.invalidate_monitoring_cache()
-                    st.success("Заявку відкликано.")
-                    pass  # no explicit rerun: the triggering user action completes in this run
+                    st.session_state["my_requests_action_notice"] = "Заявку відкликано."
+                    st.rerun(scope="fragment")
                 except TransitionRejected as exc:
                     st.error(exc.message)
                 except Exception as exc:
@@ -1509,7 +1513,7 @@ def render_page_content():
                     st.session_state["my_requests_edit_notice_ts"] = now_kyiv().isoformat()
                     st.session_state["my_requests_edit_notice_request_id"] = int(selected_id)
                     monitoring_data.invalidate_monitoring_cache()
-                    pass  # no explicit rerun: the triggering user action completes in this run
+                    st.rerun(scope="fragment")
                 except TransitionRejected as exc:
                     st.error(exc.message)
                 except Exception as exc:

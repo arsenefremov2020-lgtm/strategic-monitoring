@@ -677,13 +677,14 @@ def _render_cabinet_decision_notices():
     if switch_text:
         st.success(switch_text)
     if success_text or switch_text:
-        if st.button(
-            "Зрозуміло, приховати це повідомлення",
-            key="cab_dismiss_decision_notice",
-        ):
+        def dismiss_notices():
             st.session_state.pop("cab_action_success_notice", None)
             st.session_state.pop("cab_last_decision_notice", None)
-            pass  # no explicit rerun: the triggering user action completes in this run
+
+        st.button(
+            "Зрозуміло, приховати це повідомлення",
+            key="cab_dismiss_decision_notice", on_click=dismiss_notices,
+        )
 
 
 def _render_cabinet_submission_notice():
@@ -804,6 +805,7 @@ def render_page_content():
 
     if df.empty:
         st.warning("Для цього користувача немає доступних відомостей за закріпленим ССП.")
+        _render_cabinet_decision_notices()
         _render_cabinet_submission_notice()
         return
 
@@ -1406,7 +1408,7 @@ def render_page_content():
                     )
                     _queue_cabinet_selection_reset(selected_id)
                     monitoring_data.invalidate_monitoring_cache()
-                    pass  # no explicit rerun: the triggering user action completes in this run
+                    st.rerun(scope="fragment")
                 except TransitionRejected as exc:
                     st.error(exc.message)
                 except Exception as exc:
@@ -1467,7 +1469,7 @@ def render_page_content():
                         )
                         _queue_cabinet_selection_reset(selected_id)
                         monitoring_data.invalidate_monitoring_cache()
-                        pass  # no explicit rerun: the triggering user action completes in this run
+                        st.rerun(scope="fragment")
                     except TransitionRejected as exc:
                         st.error(exc.message)
                     except Exception as exc:
@@ -1628,7 +1630,7 @@ def render_page_content():
                                 )
                                 _queue_cabinet_selection_reset(selected_id)
                                 monitoring_data.invalidate_monitoring_cache()
-                                pass  # no explicit rerun: the triggering user action completes in this run
+                                st.rerun(scope="fragment")
                             except TransitionRejected as exc:
                                 st.error(exc.message)
                             except Exception as exc:
@@ -1830,9 +1832,9 @@ def render_page_content():
                                     "Підтверджено", "Підтверджено",
                                     clean(_ack_comment), changed_by=role_label,
                                 )
-                                st.success(f"Вашу реакцію зафіксовано: {_new_head_status}.")
+                                st.session_state["cab_action_success_notice"] = f"Вашу реакцію зафіксовано: {_new_head_status}."
                                 monitoring_data.invalidate_monitoring_cache()
-                                pass  # no explicit rerun: the triggering user action completes in this run
+                                st.rerun(scope="fragment")
                             except Exception as exc:
                                 show_incident(
                                     exc,

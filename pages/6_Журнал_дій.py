@@ -1040,148 +1040,162 @@ def render_page_content():
     <div class="parameter-panel">
 """, unsafe_allow_html=True)
 
-    p1, p2, p3 = st.columns(3)
+    defaults = {
+        "departments": ["Усі"], "years": ["Усі"], "quarters": ["Усі"],
+        "actions": ["Усі"], "changed_by": ["Усі"], "approval": ["Усі"],
+        "search": "", "start_date": default_start, "end_date": default_end,
+    }
+    state_key = "journal_filters_applied_v19"
 
-    with p1:
-        st.markdown('<div class="parameter-box"><div class="parameter-label">Початкова дата</div>', unsafe_allow_html=True)
-        selected_start_date = st.date_input(
-            "Початкова дата",
-            value=default_start,
-            min_value=min_available_date,
-            max_value=max_available_date,
-            format="DD.MM.YYYY",
-            label_visibility="collapsed"
-        )
-        st.markdown('</div>', unsafe_allow_html=True)
+    def reset_journal_filters():
+        st.session_state[state_key] = defaults.copy()
+        for name, value in defaults.items():
+            st.session_state[f"journal_draft_{name}"] = list(value) if isinstance(value, list) else value
 
-    with p2:
-        st.markdown('<div class="parameter-box"><div class="parameter-label">Кінцева дата</div>', unsafe_allow_html=True)
-        selected_end_date = st.date_input(
-            "Кінцева дата",
-            value=default_end,
-            min_value=min_available_date,
-            max_value=max_available_date,
-            format="DD.MM.YYYY",
-            label_visibility="collapsed"
-        )
-        st.markdown('</div>', unsafe_allow_html=True)
+    with st.form("journal_filters", border=False):
+        p1, p2, p3 = st.columns(3)
 
-    with p3:
-        st.markdown('<div class="parameter-box"><div class="parameter-label">Пошук</div>', unsafe_allow_html=True)
-        search = st.text_input(
-            "Пошук",
-            placeholder="ID, код заходу, статус, коментар, відповідальна особа...",
-            label_visibility="collapsed"
-        )
-        st.markdown('</div>', unsafe_allow_html=True)
+        with p1:
+            st.markdown('<div class="parameter-box"><div class="parameter-label">Початкова дата</div>', unsafe_allow_html=True)
+            selected_start_date = st.date_input(
+                "Початкова дата",
+                value=default_start,
+                min_value=min_available_date,
+                max_value=max_available_date,
+                format="DD.MM.YYYY",
+                key="journal_draft_start_date", label_visibility="collapsed"
+            )
+            st.markdown('</div>', unsafe_allow_html=True)
 
-    if selected_start_date > selected_end_date:
-        st.error("Початкова дата не може бути пізнішою за кінцеву дату.")
-        return
+        with p2:
+            st.markdown('<div class="parameter-box"><div class="parameter-label">Кінцева дата</div>', unsafe_allow_html=True)
+            selected_end_date = st.date_input(
+                "Кінцева дата",
+                value=default_end,
+                min_value=min_available_date,
+                max_value=max_available_date,
+                format="DD.MM.YYYY",
+                key="journal_draft_end_date", label_visibility="collapsed"
+            )
+            st.markdown('</div>', unsafe_allow_html=True)
 
-    p4, p5, p6 = st.columns(3)
+        with p3:
+            st.markdown('<div class="parameter-box"><div class="parameter-label">Пошук</div>', unsafe_allow_html=True)
+            search = st.text_input(
+                "Пошук",
+                placeholder="ID, код заходу, статус, коментар, відповідальна особа...",
+                key="journal_draft_search", label_visibility="collapsed"
+            )
+            st.markdown('</div>', unsafe_allow_html=True)
 
-    with p4:
-        st.markdown('<div class="parameter-box"><div class="parameter-label">Самостійний структурний підрозділ</div>', unsafe_allow_html=True)
-        departments = ["Усі"]
-        dep_sources = []
-        for df in [logs_df, requests_df, versions_df]:
-            if "department" in df.columns:
-                dep_sources += df["department"].dropna().astype(str).tolist()
-        departments += sorted(list(set([d for d in dep_sources if d and d.lower() != "nan"])), key=natural_sort_key)
-        selected_departments = st.multiselect("Самостійний структурний підрозділ", departments, default=["Усі"], label_visibility="collapsed")
-        st.markdown('</div>', unsafe_allow_html=True)
+        p4, p5, p6 = st.columns(3)
 
-    with p5:
-        st.markdown('<div class="parameter-box"><div class="parameter-label">Рік</div>', unsafe_allow_html=True)
-        years = ["Усі"]
-        year_sources = []
-        for df in [logs_df, requests_df, versions_df]:
-            if "year" in df.columns:
-                year_sources += df["year"].dropna().astype(str).tolist()
-        years += sorted(list(set([y for y in year_sources if y and y.lower() != "nan"])), key=natural_sort_key)
-        selected_years = st.multiselect("Рік", years, default=["Усі"], label_visibility="collapsed")
-        st.markdown('</div>', unsafe_allow_html=True)
+        with p4:
+            st.markdown('<div class="parameter-box"><div class="parameter-label">Самостійний структурний підрозділ</div>', unsafe_allow_html=True)
+            departments = ["Усі"]
+            dep_sources = []
+            for df in [logs_df, requests_df, versions_df]:
+                if "department" in df.columns:
+                    dep_sources += df["department"].dropna().astype(str).tolist()
+            departments += sorted(list(set([d for d in dep_sources if d and d.lower() != "nan"])), key=natural_sort_key)
+            selected_departments = st.multiselect("Самостійний структурний підрозділ", departments, default=["Усі"], key="journal_draft_departments", label_visibility="collapsed")
+            st.markdown('</div>', unsafe_allow_html=True)
 
-    with p6:
-        st.markdown('<div class="parameter-box"><div class="parameter-label">Квартал</div>', unsafe_allow_html=True)
-        quarter_order = {"I": 1, "II": 2, "III": 3, "IV": 4}
-        quarters = ["Усі"]
-        quarter_sources = []
-        for df in [logs_df, requests_df, versions_df]:
-            if "quarter" in df.columns:
-                quarter_sources += df["quarter"].dropna().astype(str).tolist()
-        quarters += sorted(list(set([q for q in quarter_sources if q and q.lower() != "nan"])), key=lambda x: quarter_order.get(str(x), 99))
-        selected_quarters = st.multiselect("Квартал", quarters, default=["Усі"], label_visibility="collapsed")
-        st.markdown('</div>', unsafe_allow_html=True)
+        with p5:
+            st.markdown('<div class="parameter-box"><div class="parameter-label">Рік</div>', unsafe_allow_html=True)
+            years = ["Усі"]
+            year_sources = []
+            for df in [logs_df, requests_df, versions_df]:
+                if "year" in df.columns:
+                    year_sources += df["year"].dropna().astype(str).tolist()
+            years += sorted(list(set([y for y in year_sources if y and y.lower() != "nan"])), key=natural_sort_key)
+            selected_years = st.multiselect("Рік", years, default=["Усі"], key="journal_draft_years", label_visibility="collapsed")
+            st.markdown('</div>', unsafe_allow_html=True)
 
-    p7, p8, p9 = st.columns(3)
+        with p6:
+            st.markdown('<div class="parameter-box"><div class="parameter-label">Квартал</div>', unsafe_allow_html=True)
+            quarter_order = {"I": 1, "II": 2, "III": 3, "IV": 4}
+            quarters = ["Усі"]
+            quarter_sources = []
+            for df in [logs_df, requests_df, versions_df]:
+                if "quarter" in df.columns:
+                    quarter_sources += df["quarter"].dropna().astype(str).tolist()
+            quarters += sorted(list(set([q for q in quarter_sources if q and q.lower() != "nan"])), key=lambda x: quarter_order.get(str(x), 99))
+            selected_quarters = st.multiselect("Квартал", quarters, default=["Усі"], key="journal_draft_quarters", label_visibility="collapsed")
+            st.markdown('</div>', unsafe_allow_html=True)
 
-    with p7:
-        st.markdown('<div class="parameter-box"><div class="parameter-label">Дія в журналі</div>', unsafe_allow_html=True)
-        actions = ["Усі"]
-        if "action" in logs_df.columns:
-            actions += sorted(logs_df["action"].dropna().astype(str).unique().tolist())
-        selected_actions = st.multiselect("Дія в журналі", actions, default=["Усі"], label_visibility="collapsed")
-        st.markdown('</div>', unsafe_allow_html=True)
+        p7, p8, p9 = st.columns(3)
 
-    with p8:
-        st.markdown('<div class="parameter-box"><div class="parameter-label">Ким змінено</div>', unsafe_allow_html=True)
-        changed_by_values = ["Усі"]
-        if "changed_by" in logs_df.columns:
-            changed_by_values += sorted(logs_df["changed_by"].dropna().astype(str).unique().tolist())
-        selected_changed_by = st.multiselect("Ким змінено", changed_by_values, default=["Усі"], label_visibility="collapsed")
-        st.markdown('</div>', unsafe_allow_html=True)
+        with p7:
+            st.markdown('<div class="parameter-box"><div class="parameter-label">Дія в журналі</div>', unsafe_allow_html=True)
+            actions = ["Усі"]
+            if "action" in logs_df.columns:
+                actions += sorted(logs_df["action"].dropna().astype(str).unique().tolist())
+            selected_actions = st.multiselect("Дія в журналі", actions, default=["Усі"], key="journal_draft_actions", label_visibility="collapsed")
+            st.markdown('</div>', unsafe_allow_html=True)
 
-    with p9:
-        st.markdown('<div class="parameter-box"><div class="parameter-label">Статус модерації заявок</div>', unsafe_allow_html=True)
-        approval_statuses = ["Усі"]
-        if "approval_status" in requests_df.columns:
-            approval_statuses += sorted(requests_df["approval_status"].fillna("Невідомо").astype(str).unique().tolist())
-        selected_approval_statuses = st.multiselect(
-            "Статус модерації заявок",
-            approval_statuses,
-            default=["Усі"],
-            label_visibility="collapsed"
-        )
-        st.markdown('</div>', unsafe_allow_html=True)
+        with p8:
+            st.markdown('<div class="parameter-box"><div class="parameter-label">Ким змінено</div>', unsafe_allow_html=True)
+            changed_by_values = ["Усі"]
+            if "changed_by" in logs_df.columns:
+                changed_by_values += sorted(logs_df["changed_by"].dropna().astype(str).unique().tolist())
+            selected_changed_by = st.multiselect("Ким змінено", changed_by_values, default=["Усі"], key="journal_draft_changed_by", label_visibility="collapsed")
+            st.markdown('</div>', unsafe_allow_html=True)
 
-    st.markdown("""
+        with p9:
+            st.markdown('<div class="parameter-box"><div class="parameter-label">Статус модерації заявок</div>', unsafe_allow_html=True)
+            approval_statuses = ["Усі"]
+            if "approval_status" in requests_df.columns:
+                approval_statuses += sorted(requests_df["approval_status"].fillna("Невідомо").astype(str).unique().tolist())
+            selected_approval_statuses = st.multiselect(
+                "Статус модерації заявок",
+                approval_statuses,
+                default=["Усі"],
+                key="journal_draft_approval", label_visibility="collapsed"
+            )
+            st.markdown('</div>', unsafe_allow_html=True)
+
+        st.markdown("""
     </div>
 </div>
 """, unsafe_allow_html=True)
+        apply_col, reset_col, help_col = st.columns([1, 1, 1.5])
+        with apply_col:
+            applied = st.form_submit_button(
+                "Застосувати обрані параметри", type="primary", width="stretch", key="journal_apply_filters_v19",
+            )
+        with reset_col:
+            st.form_submit_button(
+                "Скинути параметри", width="stretch", key="journal_reset_filters_v19",
+                on_click=reset_journal_filters,
+            )
+        with help_col:
+            st.caption("Журнал показує зміни за застосованими параметрами; email-сповіщення вмикаються окремим перемикачем.")
 
-    # DEMO 1.9: параметри журналу застосовуються тільки після кнопки.
-    _j_defaults = {"departments": ["Усі"], "years": ["Усі"], "quarters": ["Усі"], "actions": ["Усі"], "changed_by": ["Усі"], "approval": ["Усі"], "search": ""}
-    if "journal_filters_applied_v19" not in st.session_state:
-        st.session_state["journal_filters_applied_v19"] = _j_defaults.copy()
-    _j1, _j2, _j3 = st.columns([1, 1, 1.5])
-    with _j1:
-        if st.button("Застосувати обрані параметри", type="primary", use_container_width=True, key="journal_apply_filters_v19"):
-            st.session_state["journal_filters_applied_v19"] = {
+    if applied:
+        if selected_start_date > selected_end_date:
+            st.error("Початкова дата не може бути пізнішою за кінцеву дату.")
+        else:
+            st.session_state[state_key] = {
                 "departments": list(selected_departments or ["Усі"]),
                 "years": list(selected_years or ["Усі"]),
                 "quarters": list(selected_quarters or ["Усі"]),
                 "actions": list(selected_actions or ["Усі"]),
                 "changed_by": list(selected_changed_by or ["Усі"]),
                 "approval": list(selected_approval_statuses or ["Усі"]),
-                "search": search,
+                "search": search, "start_date": selected_start_date, "end_date": selected_end_date,
             }
-            pass  # no explicit rerun: the triggering user action completes in this run
-    with _j2:
-        if st.button("Скинути параметри", use_container_width=True, key="journal_reset_filters_v19"):
-            st.session_state["journal_filters_applied_v19"] = _j_defaults.copy()
-            pass  # no explicit rerun: the triggering user action completes in this run
-    with _j3:
-        st.caption("Журнал показує зміни за застосованими параметрами; email-сповіщення вмикаються окремим перемикачем.")
-    _j_applied = st.session_state.get("journal_filters_applied_v19", _j_defaults.copy())
-    selected_departments = _j_applied.get("departments", ["Усі"])
-    selected_years = _j_applied.get("years", ["Усі"])
-    selected_quarters = _j_applied.get("quarters", ["Усі"])
-    selected_actions = _j_applied.get("actions", ["Усі"])
-    selected_changed_by = _j_applied.get("changed_by", ["Усі"])
-    selected_approval_statuses = _j_applied.get("approval", ["Усі"])
-    search = _j_applied.get("search", "")
+
+    applied_values = {**defaults, **st.session_state.get(state_key, {})}
+    selected_departments = applied_values["departments"]
+    selected_years = applied_values["years"]
+    selected_quarters = applied_values["quarters"]
+    selected_actions = applied_values["actions"]
+    selected_changed_by = applied_values["changed_by"]
+    selected_approval_statuses = applied_values["approval"]
+    search = applied_values["search"]
+    selected_start_date = applied_values["start_date"]
+    selected_end_date = applied_values["end_date"]
 
     filtered_logs = apply_common_filters(
         logs_df,

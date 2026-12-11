@@ -776,38 +776,37 @@ def render_page_content():
         )
     render_html('</div>')
 
+    def apply_card_filters():
+        draft_code = clean(st.session_state.get(_CARD_DRAFT_KEYS["measure_code"]))
+        if not draft_measure_valid or draft_code not in measure_code_options:
+            st.session_state["card_filter_warning"] = True
+            return
+        st.session_state[CARD_APPLIED_STATE_KEY] = _card_filter_payload(
+            st.session_state[_CARD_DRAFT_KEYS["goal"]],
+            st.session_state[_CARD_DRAFT_KEYS["task"]],
+            draft_code,
+            st.session_state[_CARD_DRAFT_KEYS["keyword"]],
+            st.session_state[_CARD_DRAFT_KEYS["year"]],
+            st.session_state[_CARD_DRAFT_KEYS["quarter"]],
+            st.session_state[_CARD_DRAFT_KEYS["data_source_mode"]],
+        )
+
+    def reset_card_filters():
+        st.session_state[CARD_RESET_REQUEST_KEY] = True
+
     button_apply, button_reset, _button_spacer = st.columns([1, 1, 2])
     with button_apply:
-        apply_clicked = st.button(
+        st.button(
             "Застосувати параметри", type="primary", use_container_width=True,
-            key="card_apply_filters_v1",
+            key="card_apply_filters_v1", on_click=apply_card_filters,
         )
     with button_reset:
-        reset_clicked = st.button(
+        st.button(
             "Скинути параметри", type="secondary", use_container_width=True,
-            key="card_reset_filters_v1",
+            key="card_reset_filters_v1", on_click=reset_card_filters,
         )
-
-    if apply_clicked:
-        draft_code = clean(st.session_state.get(_CARD_DRAFT_KEYS["measure_code"]))
-        if not draft_measure_valid or draft_code not in set(measure_code_options):
-            st.warning("Неможливо застосувати параметри: за поточними фільтрами немає доступного заходу. Попередній аналітичний зріз збережено.")
-        else:
-            new_applied = _card_filter_payload(
-                st.session_state[_CARD_DRAFT_KEYS["goal"]],
-                st.session_state[_CARD_DRAFT_KEYS["task"]],
-                draft_code,
-                st.session_state[_CARD_DRAFT_KEYS["keyword"]],
-                st.session_state[_CARD_DRAFT_KEYS["year"]],
-                st.session_state[_CARD_DRAFT_KEYS["quarter"]],
-                st.session_state[_CARD_DRAFT_KEYS["data_source_mode"]],
-            )
-            st.session_state[CARD_APPLIED_STATE_KEY] = new_applied
-            st.rerun(scope="fragment")
-
-    if reset_clicked:
-        st.session_state[CARD_RESET_REQUEST_KEY] = True
-        st.rerun(scope="fragment")
+    if st.session_state.pop("card_filter_warning", False):
+        st.warning("Неможливо застосувати параметри: за поточними фільтрами немає доступного заходу. Попередній аналітичний зріз збережено.")
 
     if _url_hydrated_now:
         hydrated = st.session_state[CARD_APPLIED_STATE_KEY]

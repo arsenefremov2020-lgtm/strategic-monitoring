@@ -17,7 +17,7 @@ from core.config import PLAN_YEARS
 import streamlit as st
 
 from core.page_setup import page_setup, render_footer
-from core.ui import load_css, render_own_ssp_badge, apply_reset_buttons, render_scope_toggle, render_readonly_table
+from core.ui import load_css, render_own_ssp_badge, render_scope_toggle, render_readonly_table
 from core.db import get_supabase_client
 from core import monitoring_data
 from core import approval_schemes as schemes
@@ -134,7 +134,14 @@ def render_page_content():
     _now = datetime.now(timezone.utc)
     _years = [str(year) for year in PLAN_YEARS]
 
-    with st.container():
+    default_year = str(_now.year) if str(_now.year) in _years else _years[0]
+
+    def reset_passport_filters():
+        st.session_state["passport_ssp_select"] = available_ssp[0]
+        st.session_state["passport_year_select"] = default_year
+        st.session_state.pop("passport_params_applied", None)
+
+    with st.form("passport_filters", border=False):
         c1, c2 = st.columns([2, 1])
         with c1:
             sel_ssp = st.selectbox(
@@ -146,26 +153,23 @@ def render_page_content():
         with c2:
             sel_year = st.selectbox(
                 "Рік", _years,
-                index=_years.index(str(_now.year)) if str(_now.year) in _years else 0,
+                index=_years.index(default_year),
                 key="passport_year_select",
             )
-        applied, reset = apply_reset_buttons(
-            "passport_apply", "passport_reset"
-        )
-
-    if reset:
-        for k in ("passport_ssp_select", "passport_year_select",
-                  "passport_params_applied"):
-            st.session_state.pop(k, None)
-        pass  # no explicit rerun: the triggering user action completes in this run
-
+        apply_col, reset_col = st.columns([1, 1])
+        with apply_col:
+            applied = st.form_submit_button(
+                "Застосувати обрані параметри", type="primary", width="stretch", key="passport_apply",
+            )
+        with reset_col:
+            st.form_submit_button(
+                "Скинути параметри", width="stretch", key="passport_reset", on_click=reset_passport_filters,
+            )
     if applied:
-        st.session_state["passport_params_applied"] = {
-            "ssp": str(sel_ssp), "year": str(sel_year),
-        }
+        st.session_state["passport_params_applied"] = {"ssp": str(sel_ssp), "year": str(sel_year)}
 
     _params = st.session_state.get("passport_params_applied")
-    if not _params:
+    if not _params or _params["ssp"] not in available_ssp:
         st.info(
             "Оберіть ССП і рік та натисніть «Застосувати обрані параметри», "
             "щоб сформувати паспорт."

@@ -3424,61 +3424,79 @@ def render_page_content():
                 tone=conclusion_badge,
             )
 
-            _main_kpi_items = [
-                {"key": "all", "title": "Заходів", "count": total_active, "percent": "100.0%", "color": "kpi-blue"},
-                {"key": "completed", "title": "Виконано", "count": completed_count, "percent": pct_value(completed_count, total_active), "color": "kpi-green"},
-                {"key": "approved", "title": approval_metric_label, "count": approved_requests_count, "percent": pct_value(approved_requests_count, total_active), "color": "kpi-green"},
-                {"key": "not_counted", "title": "Не подано", "count": not_counted_count, "percent": pct_value(not_counted_count, total_active), "color": "kpi-red"},
-                {"key": "not_done", "title": "Не виконано", "count": not_done_count, "percent": pct_value(not_done_count, total_active), "color": "kpi-red"},
-                {"key": "obsolete", "title": "Втратило актуальність", "count": obsolete_count, "percent": pct_value(obsolete_count, total_active), "color": "kpi-gray"},
-                {"key": "not_time", "title": "Не настав час", "count": not_time_count, "percent": pct_value(not_time_count, total_active), "color": "kpi-gray"},
-                {"key": "partly", "title": "Частково виконано", "count": partly_count, "percent": pct_value(partly_count, total_active), "color": "kpi-yellow"},
-            ]
-            _selected_kpi = render_kpi_grid(_main_kpi_items, interactive=True, query_key="kpi")
+            @st.fragment
+            def render_execution_detail(context):
+                active = context["active"]
+                total_active = context["total_active"]
+                completed_count = context["completed_count"]
+                approved_requests_count = context["approved_requests_count"]
+                not_counted_count = context["not_counted_count"]
+                not_done_count = context["not_done_count"]
+                obsolete_count = context["obsolete_count"]
+                not_time_count = context["not_time_count"]
+                partly_count = context["partly_count"]
+                approval_metric_label = context["approval_metric_label"]
+                _main_kpi_items = [
+                    {"key": "all", "title": "Заходів", "count": total_active, "percent": "100.0%", "color": "kpi-blue"},
+                    {"key": "completed", "title": "Виконано", "count": completed_count, "percent": pct_value(completed_count, total_active), "color": "kpi-green"},
+                    {"key": "approved", "title": approval_metric_label, "count": approved_requests_count, "percent": pct_value(approved_requests_count, total_active), "color": "kpi-green"},
+                    {"key": "not_counted", "title": "Не подано", "count": not_counted_count, "percent": pct_value(not_counted_count, total_active), "color": "kpi-red"},
+                    {"key": "not_done", "title": "Не виконано", "count": not_done_count, "percent": pct_value(not_done_count, total_active), "color": "kpi-red"},
+                    {"key": "obsolete", "title": "Втратило актуальність", "count": obsolete_count, "percent": pct_value(obsolete_count, total_active), "color": "kpi-gray"},
+                    {"key": "not_time", "title": "Не настав час", "count": not_time_count, "percent": pct_value(not_time_count, total_active), "color": "kpi-gray"},
+                    {"key": "partly", "title": "Частково виконано", "count": partly_count, "percent": pct_value(partly_count, total_active), "color": "kpi-yellow"},
+                ]
+                _selected_kpi = render_kpi_grid(_main_kpi_items, interactive=True, query_key="kpi")
 
-            if data_source_mode == operational.MODE_OPERATIONAL:
-                # Detail must match the KPI count: only a real current-quarter
-                # effective submission has passed the coordinator in this period.
-                _approved_detail = active[current_submitted_mask].copy()
-            else:
-                _approved_detail = active[
-                    active.get("approval_status", pd.Series(index=active.index, dtype=str))
-                    .astype(str).str.strip() == "Погоджено"
-                ].copy()
+                if data_source_mode == operational.MODE_OPERATIONAL:
+                    # Detail must match the KPI count: only a real current-quarter
+                    # effective submission has passed the coordinator in this period.
+                    current_submitted_mask = active.get(
+                        "submitted_current_period",
+                        active.get("submitted", pd.Series(False, index=active.index)),
+                    ).fillna(False).astype(bool)
+                    _approved_detail = active[current_submitted_mask].copy()
+                else:
+                    _approved_detail = active[
+                        active.get("approval_status", pd.Series(index=active.index, dtype=str))
+                        .astype(str).str.strip() == "Погоджено"
+                    ].copy()
 
-            _kpi_detail_frames = {
-                "all": active.copy(),
-                "completed": active[active["status_display"] == "Виконано"].copy(),
-                "approved": _approved_detail,
-                "not_counted": active[active["status"] == "Не подано"].copy(),
-                "not_done": active[
-                    (active["status_display"] == "Не виконано") & (active["status"] != "Не подано")
-                ].copy(),
-                "obsolete": active[active["status_display"] == "Втратило актуальність"].copy(),
-                "not_time": active[active["status_display"] == "Не настав час"].copy(),
-                "partly": active[active["status_display"] == "Частково виконано"].copy(),
-            }
+                _kpi_detail_frames = {
+                    "all": active.copy(),
+                    "completed": active[active["status_display"] == "Виконано"].copy(),
+                    "approved": _approved_detail,
+                    "not_counted": active[active["status"] == "Не подано"].copy(),
+                    "not_done": active[
+                        (active["status_display"] == "Не виконано") & (active["status"] != "Не подано")
+                    ].copy(),
+                    "obsolete": active[active["status_display"] == "Втратило актуальність"].copy(),
+                    "not_time": active[active["status_display"] == "Не настав час"].copy(),
+                    "partly": active[active["status_display"] == "Частково виконано"].copy(),
+                }
 
 
-            if _selected_kpi in _kpi_detail_frames:
-                _selected_item = next(item for item in _main_kpi_items if item["key"] == _selected_kpi)
-                _detail_frame = _kpi_detail_frames[_selected_kpi]
-                st.markdown(
-                    '<div style="margin-top:16px;padding:16px 18px;background:#fff;border:1px solid #DCE4F0;'
-                    'border-radius:14px;"><div style="font-size:17px;font-weight:900;color:#132238;">'
-                    f'Dеталізація KPI: {_selected_item["title"]} '
-                    '<span style="font-size:11px;color:#8A6400;background:#FDF3D8;border:1px solid #F4B400;'
-                    'border-radius:999px;padding:3px 8px;">тест</span></div>'
-                    f'<div style="font-size:13px;color:#61708A;margin-top:4px;">На картці: {_selected_item["count"]}; '
-                    f'у деталізації: {len(_detail_frame)}. Повторне натискання згортає блок.</div></div>',
-                    unsafe_allow_html=True,
-                )
-                if len(_detail_frame) != int(_selected_item["count"]):
-                    st.error("Кількість рядків деталізації не збігається з показником KPI.")
-                render_measure_rows_with_card_links(
-                    _detail_frame,
-                    key_prefix=f"dashboard_kpi_{_selected_kpi}",
-                )
+                if _selected_kpi in _kpi_detail_frames:
+                    _selected_item = next(item for item in _main_kpi_items if item["key"] == _selected_kpi)
+                    _detail_frame = _kpi_detail_frames[_selected_kpi]
+                    st.markdown(
+                        '<div style="margin-top:16px;padding:16px 18px;background:#fff;border:1px solid #DCE4F0;'
+                        'border-radius:14px;"><div style="font-size:17px;font-weight:900;color:#132238;">'
+                        f'Dеталізація KPI: {_selected_item["title"]} '
+                        '<span style="font-size:11px;color:#8A6400;background:#FDF3D8;border:1px solid #F4B400;'
+                        'border-radius:999px;padding:3px 8px;">тест</span></div>'
+                        f'<div style="font-size:13px;color:#61708A;margin-top:4px;">На картці: {_selected_item["count"]}; '
+                        f'у деталізації: {len(_detail_frame)}. Повторне натискання згортає блок.</div></div>',
+                        unsafe_allow_html=True,
+                    )
+                    if len(_detail_frame) != int(_selected_item["count"]):
+                        st.error("Кількість рядків деталізації не збігається з показником KPI.")
+                    render_measure_rows_with_card_links(
+                        _detail_frame,
+                        key_prefix=f"dashboard_kpi_{_selected_kpi}",
+                    )
+
+            render_execution_detail(snapshot_context)
 
             st.markdown('<div class="section-card">', unsafe_allow_html=True)
             st.markdown('<div class="section-title">Автоматичні інсайти</div>', unsafe_allow_html=True)
@@ -3711,23 +3729,23 @@ def render_page_content():
 
         goal_codes = [section["goal_code"] for section in _portfolio_goal_sections]
         st.session_state.setdefault("dashboard_test_expanded_goals", [])
-        expanded_codes = {
-            code for code in st.session_state.get("dashboard_test_expanded_goals", [])
-            if code in goal_codes
-        }
-        st.session_state["dashboard_test_expanded_goals"] = [
-            code for code in goal_codes if code in expanded_codes
-        ]
+        expanded_codes = set(st.session_state["dashboard_test_expanded_goals"]).intersection(goal_codes)
+
+        def set_expanded_goals(codes):
+            st.session_state["dashboard_test_expanded_goals"] = list(codes)
+
+        def toggle_goal(code):
+            expanded = set(st.session_state["dashboard_test_expanded_goals"])
+            expanded.symmetric_difference_update({code})
+            set_expanded_goals(value for value in goal_codes if value in expanded)
 
         expand_all_col, collapse_all_col, _ = st.columns([1.15, 1.15, 4.7])
         with expand_all_col:
-            if st.button("Розгорнути все", key="dashboard_test_expand_all_goals", use_container_width=True):
-                expanded_codes = set(goal_codes)
-                st.session_state["dashboard_test_expanded_goals"] = list(goal_codes)
+            st.button("Розгорнути все", key="dashboard_test_expand_all_goals", use_container_width=True,
+                      on_click=set_expanded_goals, args=(goal_codes,))
         with collapse_all_col:
-            if st.button("Згорнути все", key="dashboard_test_collapse_all_goals", use_container_width=True):
-                expanded_codes = set()
-                st.session_state["dashboard_test_expanded_goals"] = []
+            st.button("Згорнути все", key="dashboard_test_collapse_all_goals", use_container_width=True,
+                      on_click=set_expanded_goals, args=([],))
 
         # True lazy rendering: do not build even the canonical matrix snapshot until
         # at least one goal is actually expanded.
@@ -3749,18 +3767,11 @@ def render_page_content():
                 )
             expanded = code in expanded_codes
             with c2:
-                if st.button(
+                st.button(
                     "Згорнути" if expanded else "Розгорнути",
                     key=f"dashboard_test_goal_toggle_{code}", use_container_width=True,
-                ):
-                    if expanded:
-                        expanded_codes.discard(code)
-                    else:
-                        expanded_codes.add(code)
-                    st.session_state["dashboard_test_expanded_goals"] = [
-                        goal_code for goal_code in goal_codes if goal_code in expanded_codes
-                    ]
-                    expanded = code in expanded_codes
+                    on_click=toggle_goal, args=(code,),
+                )
             if not expanded:
                 continue
 
@@ -4516,67 +4527,71 @@ def render_page_content():
                 unsafe_allow_html=True,
             )
 
-            valid_finance_details = {"state", "mtd", "other", "none", "budget"}
-            selected_finance_detail = render_kpi_grid(
-                [
-                    {"key": "state", "title": "Заходів з Держбюджетом", "count": fin_db_count,
-                     "percent": pct_value(fin_db_count, fin_total), "color": "kpi-blue"},
-                    {"key": "mtd", "title": "Заходів з МТД / партнерами", "count": fin_mtd_count,
-                     "percent": pct_value(fin_mtd_count, fin_total), "color": "kpi-green"},
-                    {"key": "other", "title": "Небюджетні / інші джерела", "count": fin_other_count,
-                     "percent": pct_value(fin_other_count, fin_total), "color": "kpi-yellow"},
-                    {"key": "none", "title": "Без фінансування", "count": fin_no_count,
-                     "percent": pct_value(fin_no_count, fin_total), "color": "kpi-gray"},
-                    {"key": "budget", "title": f"Бюджет ДБ {finance_year} (млрд грн)",
-                     "count": _finance_amount_text(fin_budget_sum) if fin_budget_sum is not None else "—",
-                     "percent": f"{fin_budget_count} з {fin_total} заходів мають числовий план", "color": "kpi-blue"},
-                ],
-                interactive=True,
-                query_key="finance_kpi",
-            )
+            @st.fragment
+            def render_finance_detail():
+                valid_finance_details = {"state", "mtd", "other", "none", "budget"}
+                selected_finance_detail = render_kpi_grid(
+                    [
+                        {"key": "state", "title": "Заходів з Держбюджетом", "count": fin_db_count,
+                         "percent": pct_value(fin_db_count, fin_total), "color": "kpi-blue"},
+                        {"key": "mtd", "title": "Заходів з МТД / партнерами", "count": fin_mtd_count,
+                         "percent": pct_value(fin_mtd_count, fin_total), "color": "kpi-green"},
+                        {"key": "other", "title": "Небюджетні / інші джерела", "count": fin_other_count,
+                         "percent": pct_value(fin_other_count, fin_total), "color": "kpi-yellow"},
+                        {"key": "none", "title": "Без фінансування", "count": fin_no_count,
+                         "percent": pct_value(fin_no_count, fin_total), "color": "kpi-gray"},
+                        {"key": "budget", "title": f"Бюджет ДБ {finance_year} (млрд грн)",
+                         "count": _finance_amount_text(fin_budget_sum) if fin_budget_sum is not None else "—",
+                         "percent": f"{fin_budget_count} з {fin_total} заходів мають числовий план", "color": "kpi-blue"},
+                    ],
+                    interactive=True,
+                    query_key="finance_kpi",
+                )
 
-            if selected_finance_detail in valid_finance_details:
-                detail_labels = {
-                    "state": "Заходи з державним бюджетом",
-                    "mtd": "Заходи з МТД / коштами партнерів",
-                    "other": "Заходи з небюджетними / іншими джерелами",
-                    "none": "Заходи без визначеного фінансування",
-                    "budget": f"Заходи з числовим планом державного бюджету за {finance_year} рік",
-                }
-                detail_rows = _finance_group_rows(fin_measures, selected_finance_detail)
-                st.markdown(
-                    f'<div class="section-title" style="margin-top:18px;">{detail_labels[selected_finance_detail]}</div>',
-                    unsafe_allow_html=True,
-                )
-                if detail_rows.empty:
-                    st.info("Заходів у цій категорії за обраними параметрами немає.")
-                else:
-                    render_dashboard_table(
-                        _finance_detail_display(detail_rows, finance_year, selected_finance_detail),
-                        hide_index=True,
-                        variant="finance",
+                if selected_finance_detail in valid_finance_details:
+                    detail_labels = {
+                        "state": "Заходи з державним бюджетом",
+                        "mtd": "Заходи з МТД / коштами партнерів",
+                        "other": "Заходи з небюджетними / іншими джерелами",
+                        "none": "Заходи без визначеного фінансування",
+                        "budget": f"Заходи з числовим планом державного бюджету за {finance_year} рік",
+                    }
+                    detail_rows = _finance_group_rows(fin_measures, selected_finance_detail)
+                    st.markdown(
+                        f'<div class="section-title" style="margin-top:18px;">{detail_labels[selected_finance_detail]}</div>',
+                        unsafe_allow_html=True,
                     )
-                    amount_prefix = "_finance_other" if selected_finance_detail in {"mtd", "other"} else "_finance"
-                    detail_plan_values = pd.to_numeric(
-                        detail_rows[f"{amount_prefix}_plan_bln"], errors="coerce"
-                    ).dropna()
-                    detail_fact_values = pd.to_numeric(
-                        detail_rows[f"{amount_prefix}_fact_bln"], errors="coerce"
-                    ).dropna()
-                    detail_plan_sum = float(detail_plan_values.sum()) if not detail_plan_values.empty else None
-                    detail_fact_sum = float(detail_fact_values.sum()) if not detail_fact_values.empty else None
-                    st.caption(
-                        f"Унікальних заходів: {detail_rows['code'].nunique()}. "
-                        f"Сума плану: {_finance_amount_text(detail_plan_sum)} млрд грн; "
-                        f"сума факту: {_finance_amount_text(detail_fact_sum)} млрд грн. "
-                        "Суми обчислено до форматування рядків."
+                    if detail_rows.empty:
+                        st.info("Заходів у цій категорії за обраними параметрами немає.")
+                    else:
+                        render_dashboard_table(
+                            _finance_detail_display(detail_rows, finance_year, selected_finance_detail),
+                            hide_index=True,
+                            variant="finance",
+                        )
+                        amount_prefix = "_finance_other" if selected_finance_detail in {"mtd", "other"} else "_finance"
+                        detail_plan_values = pd.to_numeric(
+                            detail_rows[f"{amount_prefix}_plan_bln"], errors="coerce"
+                        ).dropna()
+                        detail_fact_values = pd.to_numeric(
+                            detail_rows[f"{amount_prefix}_fact_bln"], errors="coerce"
+                        ).dropna()
+                        detail_plan_sum = float(detail_plan_values.sum()) if not detail_plan_values.empty else None
+                        detail_fact_sum = float(detail_fact_values.sum()) if not detail_fact_values.empty else None
+                        st.caption(
+                            f"Унікальних заходів: {detail_rows['code'].nunique()}. "
+                            f"Сума плану: {_finance_amount_text(detail_plan_sum)} млрд грн; "
+                            f"сума факту: {_finance_amount_text(detail_fact_sum)} млрд грн. "
+                            "Суми обчислено до форматування рядків."
+                        )
+                    st.button(
+                        "← Повернутися",
+                        key="dashboard_finance_detail_back_v1",
+                        on_click=set_kpi_selection,
+                        args=("finance_kpi", ""),
                     )
-                st.button(
-                    "← Повернутися",
-                    key="dashboard_finance_detail_back_v1",
-                    on_click=set_kpi_selection,
-                    args=("finance_kpi", ""),
-                )
+
+            render_finance_detail()
 
             st.markdown('<div style="margin-top:18px;"></div>', unsafe_allow_html=True)
 
@@ -4846,9 +4861,6 @@ def render_page_content():
                     "Державний бюджет": {"columns": state_columns, "color": "blue"},
                     "МТД та інші джерела": {"columns": other_columns, "color": "light-blue"},
                 },
-            )
-            st.caption(
-                "План — зі стратегічної матриці або фінансового Excel, факт — із фінансового Excel."
             )
             st.markdown("</div>", unsafe_allow_html=True)
 

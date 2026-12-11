@@ -2346,7 +2346,7 @@ def _render_closeout_superadmin_case(record) -> None:
             load_closeout_requests.clear()
             load_manual_closeouts.clear()
             monitoring_data.invalidate_monitoring_cache()
-            pass  # no explicit rerun: the triggering user action completes in this run
+            st.rerun(scope="fragment")
         except TransitionRejected as exc:
             st.error(exc.message)
         except Exception as exc:
@@ -3094,6 +3094,18 @@ def render_page_content():
     global _strat_row_lookup, _initial_submitter_lookup
     _strat_row_lookup = {}
     _initial_submitter_lookup = {}
+    dispute_notice = st.session_state.pop("adm_dispute_notice", "")
+    if dispute_notice:
+        st.warning(dispute_notice)
+
+    def render_decision_notice():
+        if st.session_state.get("adm_last_decision_notice"):
+            st.success(st.session_state["adm_last_decision_notice"])
+            st.button(
+                "Зрозуміло, приховати це повідомлення",
+                key="adm_dismiss_decision_notice",
+                on_click=st.session_state.pop, args=("adm_last_decision_notice", None),
+            )
 
     df = load_requests()
     strat_df = load_strat_matrix()
@@ -3361,7 +3373,7 @@ def render_page_content():
                             f"Заявку ID {int(locked_request_id)} скориговано. Вона залишається остаточно закритою."
                         )
                         monitoring_data.invalidate_monitoring_cache()
-                        pass  # no explicit rerun: the triggering user action completes in this run
+                        st.rerun(scope="fragment")
                     except TransitionRejected as exc:
                         st.error(exc.message)
                     except Exception as exc:
@@ -3370,12 +3382,11 @@ def render_page_content():
         correction_notice = st.session_state.get("sa_locked_correction_notice")
         if correction_notice:
             st.success(correction_notice)
-            if st.button(
+            st.button(
                 "Зрозуміло, приховати це повідомлення",
                 key=f"dismiss_sa_locked_correction_notice_{int(locked_request_id)}",
-            ):
-                st.session_state.pop("sa_locked_correction_notice", None)
-                pass  # no explicit rerun: the triggering user action completes in this run
+                on_click=st.session_state.pop, args=("sa_locked_correction_notice", None),
+            )
 
 
     # ТЗ-правка (09.07.2026, п.3): панель «Сповіщення погодження» прибрано з адмінки.
@@ -3419,24 +3430,22 @@ def render_page_content():
         and st.session_state.get("superadmin_closeout_decision_notice")
     ):
         st.success(st.session_state["superadmin_closeout_decision_notice"])
-        if st.button(
+        st.button(
             "Зрозуміло, приховати це повідомлення",
             key="dismiss_superadmin_closeout_decision_notice",
-        ):
-            st.session_state.pop("superadmin_closeout_decision_notice", None)
-            pass  # no explicit rerun: the triggering user action completes in this run
+            on_click=st.session_state.pop, args=("superadmin_closeout_decision_notice", None),
+        )
 
     if (
         admin_work_mode == "Основний режим координатора"
         and st.session_state.get("superadmin_request_decision_notice")
     ):
         st.success(st.session_state["superadmin_request_decision_notice"])
-        if st.button(
+        st.button(
             "Зрозуміло, приховати це повідомлення",
             key="dismiss_superadmin_request_decision_notice",
-        ):
-            st.session_state.pop("superadmin_request_decision_notice", None)
-            pass  # no explicit rerun: the triggering user action completes in this run
+            on_click=st.session_state.pop, args=("superadmin_request_decision_notice", None),
+        )
 
     if (
         _is_superadmin_current
@@ -3632,12 +3641,11 @@ def render_page_content():
 
                 if st.session_state.get("closeout_submit_notice"):
                     st.success(st.session_state["closeout_submit_notice"])
-                    if st.button(
+                    st.button(
                         "Зрозуміло, приховати це повідомлення",
                         key="dismiss_closeout_submit_notice",
-                    ):
-                        st.session_state.pop("closeout_submit_notice", None)
-                        pass  # no explicit rerun: the triggering user action completes in this run
+                        on_click=st.session_state.pop, args=("closeout_submit_notice", None),
+                    )
 
                 if co_submit:
                     form_errors = []
@@ -3733,7 +3741,7 @@ def render_page_content():
                             load_closeout_requests.clear()
                             load_manual_closeouts.clear()
                             monitoring_data.invalidate_monitoring_cache()
-                            pass  # no explicit rerun: the triggering user action completes in this run
+                            st.rerun(scope="fragment")
                         except TransitionRejected as exc:
                             st.error(exc.message)
                         except Exception as exc:
@@ -3853,7 +3861,7 @@ def render_page_content():
                                     )
                                 st.session_state["closeout_submit_notice"] = decision_notice
                                 monitoring_data.invalidate_monitoring_cache()
-                                pass  # no explicit rerun: the triggering user action completes in this run
+                                st.rerun(scope="fragment")
                             except TransitionRejected as exc:
                                 st.error(exc.message)
                             except Exception as exc:
@@ -3930,9 +3938,9 @@ def render_page_content():
                                     )
                                 load_closeout_requests.clear()
                                 load_manual_closeouts.clear()
-                                st.success("Закриття лишено чинним; заявку (якщо була) повернуто подавачу.")
+                                st.session_state["closeout_submit_notice"] = "Закриття лишено чинним; заявку (якщо була) повернуто подавачу."
                                 monitoring_data.invalidate_monitoring_cache()
-                                pass  # no explicit rerun: the triggering user action completes in this run
+                                st.rerun(scope="fragment")
                             except Exception as exc:
                                 show_incident(exc, context="Збереження рішення щодо розбіжності ручного закриття")
                     with _i2:
@@ -3950,9 +3958,9 @@ def render_page_content():
                                               "", "", _res_comment)
                                 load_closeout_requests.clear()
                                 load_manual_closeouts.clear()
-                                st.success("Закриття скасовано. Подана заявка проходить звичайну схему погодження.")
+                                st.session_state["closeout_submit_notice"] = "Закриття скасовано. Подана заявка проходить звичайну схему погодження."
                                 monitoring_data.invalidate_monitoring_cache()
-                                pass  # no explicit rerun: the triggering user action completes in this run
+                                st.rerun(scope="fragment")
                             except Exception as exc:
                                 show_incident(exc, context="Скасування ручного закриття під час вирішення розбіжності")
 
@@ -3977,9 +3985,9 @@ def render_page_content():
                                       "Підтверджено", "Скасовано", _rev_comment)
                             load_closeout_requests.clear()
                             load_manual_closeouts.clear()
-                            st.success("Закриття відкликано.")
+                            st.session_state["closeout_submit_notice"] = "Закриття відкликано."
                             monitoring_data.invalidate_monitoring_cache()
-                            pass  # no explicit rerun: the triggering user action completes in this run
+                            st.rerun(scope="fragment")
                         except Exception as exc:
                             show_incident(exc, context="Відкликання підтвердженого ручного закриття")
 
@@ -4004,6 +4012,7 @@ def render_page_content():
                 "Поки що немає заявок, доступних за вашими закріпленими ССП. "
                 "Режим «Ручне закриття заходів» доступний через перемикач вище."
             )
+        render_decision_notice()
         _render_superadmin_bottom_tools()
         return
 
@@ -4235,6 +4244,7 @@ def render_page_content():
             st.info("Наразі немає заявок, що стосуються вашої ланки або очікують вашого рішення.")
         else:
             st.info("За обраними фільтрами заявок не знайдено.")
+        render_decision_notice()
         _render_superadmin_bottom_tools()
         return
 
@@ -4321,6 +4331,7 @@ def render_page_content():
                 st.info("Наразі немає заявок для перегляду.")
             else:
                 st.info("Наразі немає заявок, що очікують саме вашого рішення.")
+        render_decision_notice()
         _render_superadmin_bottom_tools()
         return
 
@@ -4449,7 +4460,7 @@ def render_page_content():
                             )
                         )
                         monitoring_data.invalidate_monitoring_cache()
-                        pass  # no explicit rerun: the triggering user action completes in this run
+                        st.rerun(scope="fragment")
                     except TransitionRejected as exc:
                         st.error(exc.message)
                     except Exception as exc:
@@ -4475,9 +4486,9 @@ def render_page_content():
                                 }).eq("id", int(_co.data[0]["id"])).execute()
                             write_log(selected_id, "Розбіжність із ручним закриттям — передано Супер-адміну",
                                       approval_status, approval_status, clean(_dispute_note))
-                            st.warning("Розбіжність зафіксовано та передано супер-адміну.")
+                            st.session_state["adm_dispute_notice"] = "Розбіжність зафіксовано та передано супер-адміну."
                             monitoring_data.invalidate_monitoring_cache()
-                            pass  # no explicit rerun: the triggering user action completes in this run
+                            st.rerun(scope="fragment")
                         except Exception as exc:
                             show_incident(exc, context="Фіксація розбіжності з ручним закриттям")
 
@@ -4659,7 +4670,7 @@ def render_page_content():
             "на наступну заявку. Перегляньте її дані з початку."
         )
         monitoring_data.invalidate_monitoring_cache()
-        pass  # no explicit rerun: the triggering user action completes in this run
+        st.rerun(scope="fragment")
 
 
     # Координатор може швидко виправити власну щойно погоджену заявку,
@@ -5028,11 +5039,7 @@ def render_page_content():
         st.markdown('</div>', unsafe_allow_html=True)
 
 
-    if st.session_state.get("adm_last_decision_notice"):
-        st.success(st.session_state["adm_last_decision_notice"])
-        if st.button("Зрозуміло, приховати це повідомлення", key="adm_dismiss_decision_notice"):
-            st.session_state.pop("adm_last_decision_notice", None)
-            pass  # no explicit rerun: the triggering user action completes in this run
+    render_decision_notice()
 
 
 

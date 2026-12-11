@@ -17,7 +17,6 @@ from core import monitoring_data
 from core.ui import load_css, render_readonly_table
 from core import operational
 from core.mio_shared import (
-    RV_PERIOD_COLS,
     ST_DONE,
     ST_NOTDONE,
     ST_NOTYET,
@@ -939,12 +938,6 @@ def _esc(value):
     return html.escape(raw_value(value))
 
 
-def _mio_fmt_ratio(val):
-    if isinstance(val, (int, float)):
-        return f"{val:.2f}%"
-    return str(val)
-
-
 def _fact_cell_html(val):
     """Числовий факт за період (компактно)."""
     t = raw_value(val)
@@ -1112,15 +1105,6 @@ def _filter_indicator_year(indicators, year, eligible):
     return indicators.loc[indicators["Код"].isin(eligible) | has_fact].copy()
 
 
-def _indicator_year_columns(indicators, year):
-    columns = ["Рівень", "Код", "Власник", "Індикатор", "Од. виміру",
-               "Факт 2021", "Факт 2024", "Факт 2025",
-               f"Факт {year}", f"Зміна {year}", f"Оцінка {year}"]
-    if year == 2028:
-        columns += ["Факт/ціль 2028, %", "Відхилення 2028"]
-    return indicators[columns + ["Ціль 2028", "Ціль 2034"]].copy()
-
-
 def _annual_integral(strat_df, monitoring_df, *, years, indicators=None, hierarchy_results=None):
     if indicators is None:
         indicators = build_mio_goals_tasks_table(strat_df, monitoring_df)
@@ -1238,21 +1222,6 @@ def _render_mzahody_year(strat_df, monitoring_df, year):
         st.info("За обраними фільтрами заходів не знайдено.")
     else:
         st.markdown(_build_mio_table_html(df, year), unsafe_allow_html=True)
-
-    # ── Експорт ──
-    def build_csv_export():
-        csv = df_full.copy()
-        csv["Факт/План, %"] = csv["Факт/План, %"].map(_mio_fmt_ratio)
-        return csv.to_csv(index=False).encode('utf-8-sig')
-
-    st.download_button(
-        f"⬇️ Завантажити таблицю за {year} рік (CSV)",
-        data=build_csv_export,
-        file_name=f"М_заходи_{year}.csv",
-        mime="text/csv",
-        key=f"mio_dl_{year}",
-        on_click="ignore",
-    )
 
 
 def render_mode_mzahody(strat_df, monitoring_df, year):
@@ -1440,28 +1409,6 @@ def _render_rv_meas_year(strat_df, monitoring_df, year):
     else:
         st.markdown(_build_rv_table_html(df, year), unsafe_allow_html=True)
 
-    # ── Експорт ──
-    def build_csv_export():
-        csv = df_full.copy()
-        for col in RV_PERIOD_COLS:
-            csv[col] = csv[col].map(lambda v: _rv_fmt_pct(v) if isinstance(v, (int, float)) else v)
-        csv = csv.rename(columns={
-            "Бал · I кв":  "Виконання I кв, %",
-            "Бал · I пів": "Виконання I пів, %",
-            "Бал · 9 міс": "Виконання 9 міс, %",
-            "Бал · РІК":   "Виконання за РІК, %",
-        })
-        return csv.to_csv(index=False).encode('utf-8-sig')
-
-    st.download_button(
-        f"⬇️ Завантажити таблицю за {year} рік (CSV)",
-        data=build_csv_export,
-        file_name=f"РВ_Заходи_{year}.csv",
-        mime="text/csv",
-        key=f"rv_dl_{year}",
-        on_click="ignore",
-    )
-
 
 def render_mode_rv_meas(strat_df, monitoring_df, year):
     _render_rv_meas_year(strat_df, monitoring_df, year)
@@ -1637,29 +1584,6 @@ def _render_rv_goals_year(strat_df, monitoring_df, year):
     else:
         st.markdown(_build_rv_goals_table_html(df, year), unsafe_allow_html=True)
 
-    # ── Експорт ──
-    def build_csv_export():
-        csv = df_full.copy()
-        for col in RV_PERIOD_COLS:
-            csv[col] = csv[col].map(lambda v: _rv_fmt_pct(v) if isinstance(v, (int, float)) else v)
-        csv["Тип"] = csv["Тип"].map({"goal": "Стратегічна ціль", "task": "Завдання"})
-        csv = csv.rename(columns={
-            "Бал · I кв":  "Виконання I кв, %",
-            "Бал · I пів": "Виконання I пів, %",
-            "Бал · 9 міс": "Виконання 9 міс, %",
-            "Бал · РІК":   "Виконання за РІК, %",
-        })
-        return csv.to_csv(index=False).encode('utf-8-sig')
-
-    st.download_button(
-        f"⬇️ Завантажити таблицю за {year} рік (CSV)",
-        data=build_csv_export,
-        file_name=f"РВ_СЦ_Завдання_{year}.csv",
-        mime="text/csv",
-        key=f"rvg_dl_{year}",
-        on_click="ignore",
-    )
-
 
 def render_mode_rv_goals(strat_df, monitoring_df, year):
     _render_rv_goals_year(strat_df, monitoring_df, year)
@@ -1694,12 +1618,6 @@ _MIO_GT_CSS = """
 .mgt-tag-task { background:#f3eefc; color:#6d28d9; border:1px solid #ddc9f7; }
 </style>
 """
-
-
-def _mio_gt_fmt_pct(val):
-    if isinstance(val, (int, float)):
-        return f"{val:.1f}".rstrip("0").rstrip(".") + "%"
-    return ""
 
 
 def _mio_gt_score_cell(val):
@@ -1835,23 +1753,6 @@ def render_mode_mio_gt(strat_df, monitoring_df, year):
 
     st.markdown(_build_mio_gt_table_html(df, [year]), unsafe_allow_html=True)
 
-    # ── Експорт ──
-    def build_csv_export():
-        csv = _indicator_year_columns(df, year)
-        for col in (f"Зміна {year}", f"Оцінка {year}"):
-            csv[col] = csv[col].map(lambda v: _mio_gt_fmt_pct(v) if isinstance(v, (int, float)) else v)
-        csv["Рівень"] = csv["Рівень"].map({"goal": "Стратегічна ціль", "task": "Завдання"})
-        return csv.to_csv(index=False).encode('utf-8-sig')
-
-    st.download_button(
-        "⬇️ Завантажити таблицю «МіО цілі/завдання» (CSV)",
-        data=build_csv_export,
-        file_name=f"МіО_цілі_завдання_{year}.csv",
-        mime="text/csv",
-        key="mio_gt_dl",
-        on_click="ignore",
-    )
-
 
 # ============================================================
 # РЕЖИМ «Інт_Оцінка» — ІНТЕГРАЛЬНА ОЦІНКА ВИКОНАННЯ ЦІЛЕЙ
@@ -1964,23 +1865,6 @@ def render_mode_integral(strat_df, monitoring_df, year):
     )
 
     st.markdown(_build_int_table_html(goals_df, year), unsafe_allow_html=True)
-
-    def build_csv_export():
-        columns = ["Код", "Ціль", f"Заходи {year}", f"Завдання {year}",
-                   f"Прогрес {year}", f"Інтеграл {year}"]
-        csv = goals_df[columns].copy()
-        for col in columns[2:]:
-            csv[col] = csv[col].map(lambda value: _int_fmt_pct(value) if _int_is_num(value) else raw_value(value))
-        return csv.to_csv(index=False).encode("utf-8-sig")
-
-    st.download_button(
-        "⬇️ Завантажити «Інт_Оцінка» (CSV)",
-        data=build_csv_export,
-        file_name=f"Інтегральна_оцінка_{year}.csv",
-        mime="text/csv",
-        key="int_dl",
-        on_click="ignore",
-    )
 
 
 # ============================================================
@@ -2190,28 +2074,6 @@ def _render_financing_year(strat_df, monitoring_df, fin_index, year):
         st.info("За обраними фільтрами заходів не знайдено.")
     else:
         st.markdown(_build_financing_table_html(df, year), unsafe_allow_html=True)
-
-    # ── Експорт ──
-    def build_csv_export():
-        csv = df.drop(columns=["Стратегічна ціль", "Завдання", "Індикатор", "Од. виміру"]).copy()
-        for column in ("% виконання", OTHER_PCT, "Стан виконання заходу, %"):
-            csv[column] = csv[column].map(
-                lambda value: f"{value:.1f}".replace(".", ",") + "%" if numeric_percent(value) is not None else value
-            )
-        for column in ("Коефіцієнт еластичності", OTHER_ELASTICITY):
-            csv[column] = csv[column].map(
-                lambda value: f"{value:.2f}".replace(".", ",") if numeric_percent(value) is not None else ""
-            )
-        return csv.to_csv(index=False).encode('utf-8-sig')
-
-    st.download_button(
-        f"⬇️ Завантажити фінансування за {year} рік (CSV)",
-        data=build_csv_export,
-        file_name=f"МіО_Фінансування_{year}.csv",
-        mime="text/csv",
-        key=f"fin_dl_{year}",
-        on_click="ignore",
-    )
 
 
 def render_mode_financing(strat_df, monitoring_df, year):

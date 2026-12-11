@@ -1,16 +1,12 @@
 import re
 import html
 import math
-import io
-from datetime import datetime
 
 import pandas as pd
-import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
 from core.period_locks import exclude_locked_periods
-from core.timeutils import now_kyiv
 from core.page_setup import page_setup, render_footer
 from core.config import PLAN_YEARS
 from core.dashboard_portfolio import canonical_documents
@@ -44,7 +40,8 @@ from core.mio_shared import (
     summarize_financing,
 )
 from core.closeouts import append_confirmed_closeout_facts
-from core.exports import fig_png_bytes, render_png_download, write_styled_excel, build_legacy_presentation_pdf
+from core import mio_export
+from core.mio_infographics import build_infographics, infographic_frame
 from core.errors import log_cosmetic_error, show_warning
 from core.access import filter_actions_for_user, filter_requests_for_user
 
@@ -2695,338 +2692,140 @@ def render_mode_infogr_sczz(strat_df, monitoring_df):
     return sel_year
 
 
-def _mio_year_facts(strat_df, monitoring_df, year: int) -> dict:
-    """Ключові факти одного року з «РВ (Заходи)» для записки/KPI."""
-    facts = {"year": year, "total": 0, "done": 0, "partial": 0,
-             "notdone": 0, "excluded": 0, "score": None}
-    try:
-        rv = _annual_rv_measures(strat_df, monitoring_df, year)
-    except Exception:
-        return facts
-    if rv is None or rv.empty:
-        return facts
-    facts["total"] = len(rv)
-    res_col = next((c for c in rv.columns if "результат" in str(c).lower()), None)
-    bal_col = "Бал · РІК"
-    if res_col:
-        vals = rv[res_col].astype(str)
-        facts["done"] = int((vals == ST_DONE).sum())
-        facts["partial"] = int((vals == ST_PARTIAL).sum())
-        facts["notdone"] = int((vals == ST_NOTDONE).sum())
-        facts["excluded"] = int((~vals.isin([ST_DONE, ST_PARTIAL, ST_NOTDONE])).sum())
-    if bal_col in rv:
-        nums = pd.to_numeric(rv[bal_col], errors="coerce").dropna()
-        if len(nums):
-            facts["score"] = float(nums.mean()) * 100.0
-    return facts
+def _mio_export_tables(strat_df, monitoring_df, year, modes):
+    selected = set(modes)
+    infographic_modes = {MODE_INFOGR_SC, MODE_INFOGR_SCZZ}
+    want_infographics = bool(selected & infographic_modes)
+    want_integral = want_infographics or MODE_INTEGRAL in selected
+    want_hierarchy = want_integral or MODE_RV_GOALS in selected
+    want_rv = want_hierarchy or MODE_RV_MEAS in selected
 
-
-def _mio_build_note_text(facts_by_year: list[dict], data_mode: str, deputies: list[str]) -> str:
-    """Аналітична записка суцільною прозою (без маркованих списків)."""
-    parts = [
-        "Оцінка сформована автоматично системою моніторингу стратегічного "
-        f"плану за методологією моделі «Оцінка МіО». Джерело даних — {data_mode.lower()}. "
-        "Ручні закриття заходів враховані як повноцінні офіційні дані."
-    ]
-    if deputies:
-        parts.append(f"Відбір за заступниками Міністра — {', '.join(deputies)}.")
-    for f in facts_by_year:
-        counted = f["total"] - f["excluded"]
-        sc = (f"зведена оцінка виконання заходів становить {f['score']:.1f} "
-              f"відсотка" if f["score"] is not None
-              else "зведена оцінка виконання наразі не розраховується через "
-                   "відсутність даних")
-        parts.append(
-            f"За {f['year']} рік у розрахунок включено {counted} заходів "
-            f"(усього у вибірці {f['total']}, з них {f['excluded']} "
-            f"не мають визначеного кінцевого результату). Статус "
-            f"«Виконано» мають {f['done']} заходів, «Частково виконано» — "
-            f"{f['partial']}, «Не виконано» — {f['notdone']}; {sc}."
+    if want_rv or selected & {MODE_MZAHODY, MODE_MIO_GT}:
+        monitored = _annual_mio_measures(strat_df, monitoring_df, year)
+    if want_rv:
+        rv = build_rv_measures_table(strat_df, monitoring_df, year, measure_monitoring=monitored)
+    if want_hierarchy:
+        hierarchy = _annual_rv_goals(strat_df, monitoring_df, year, measure_results=rv)
+    if want_integral or MODE_MIO_GT in selected:
+        indicators = build_mio_goals_tasks_table(strat_df, monitoring_df)
+        annual_indicators = _annual_indicators(
+            strat_df, monitoring_df, year, indicators=indicators, measure_codes=set(monitored.get("Захід", ()))
         )
-    return " ".join(parts)
-
-
-def _mio_export_figures(facts, _goals_df):
-    """Той самий набір діаграм для Docx і PDF — щоб вони були ідентичні."""
-    figures = []
-    _f_years = [str(f["year"]) for f in facts]
-    fig_status = go.Figure()
-    for label, key, color in [
-        (ST_DONE, "done", "#1E9E57"),
-        (ST_PARTIAL, "partial", "#F4B400"),
-        (ST_NOTDONE, "notdone", "#DC4A4A"),
-        ("Без визначеного результату", "excluded", "#8A96A8"),
-    ]:
-        fig_status.add_trace(go.Bar(
-            name=label, x=_f_years, y=[f[key] for f in facts],
-            marker_color=color,
-        ))
-    fig_status.update_layout(
-        barmode="stack", title="Розподіл заходів за станом виконання",
-        paper_bgcolor="white", plot_bgcolor="white", height=420,
-    )
-    figures.append(("Стан виконання заходів", fig_status))
-    try:
-        if _goals_df is not None and not _goals_df.empty:
-            fig_goals = go.Figure()
-            for fact in facts:
-                year = fact["year"]
-                column = f"Інтеграл {year}"
-                if column not in _goals_df:
-                    continue
-                integral = pd.to_numeric(_goals_df[column], errors="coerce")
-                if integral.notna().any():
-                    fig_goals.add_bar(x=_goals_df["Код"], y=integral, name=str(year))
-            if fig_goals.data:
-                fig_goals.update_layout(
-                    title="Інтегральна оцінка за цілями",
-                    paper_bgcolor="white", plot_bgcolor="white", height=420,
-                )
-                figures.append(("Інтегральна оцінка за цілями", fig_goals))
-    except Exception as exc:
-        show_warning(
-            "Частину графіків експорту МіО не сформовано.",
-            exc,
-            "Побудова графіків експорту МіО",
+    if want_integral:
+        detail, goals = _annual_integral(
+            strat_df, monitoring_df, years=[year], indicators=indicators, hierarchy_results={year: hierarchy},
         )
-    return figures
+    if MODE_FINANCING in selected or MODE_INFOGR_SC in selected:
+        funding = _annual_financing(strat_df, monitoring_df, load_financing_data(), year)
+    else:
+        funding = pd.DataFrame()
+    report = build_infographics(
+        strat_df, rv, hierarchy, annual_indicators, detail, goals, funding, year,
+    ) if want_infographics else None
+
+    tables = {}
+    for mode in modes:
+        label = mode.partition(" ")[2]
+        if mode == MODE_MZAHODY:
+            frame = monitored
+        elif mode == MODE_RV_MEAS:
+            frame = rv
+        elif mode == MODE_RV_GOALS:
+            frame = hierarchy
+        elif mode == MODE_MIO_GT:
+            frame = _indicator_year_columns(annual_indicators, year) if len(annual_indicators.columns) else annual_indicators
+        elif mode == MODE_INTEGRAL:
+            frame = goals
+        elif mode == MODE_FINANCING:
+            frame = funding
+        else:
+            frame = infographic_frame(report, goals=mode == MODE_INFOGR_SC)
+        if not len(frame.columns):
+            frame = pd.DataFrame(columns=["Даних за вибраними параметрами немає"])
+        tables[label] = frame
+    return tables, report
+
+
+def _set_export_modes():
+    key = "mio_export_modes"
+    if "Усі" in st.session_state[key]:
+        st.session_state[key] = ["Усі"]
 
 
 @st.fragment
-def render_mio_export_block(visible_year, strat_df, monitoring_df, mio_data_mode, selected_deputies):
-    # Export controls rerun only this fragment, using the current filter results.
-    with st.expander("📤 Експорт оцінки МіО (Excel · Docx · PDF)"):
-        mio_years = sorted(st.multiselect(
-            "Роки для експорту", PLAN_YEARS, default=[visible_year],
-            key=f"mio_export_years_{visible_year}",
-        ))
-        export_context = (tuple(mio_years), mio_data_mode, tuple(selected_deputies))
-        if st.session_state.get("mio_export_context") != export_context:
-            st.session_state.pop("mio_export_files_v19", None)
-            st.session_state["mio_export_context"] = export_context
-        st.caption(
-            "Excel містить усі проміжні розрахунки за аркушами моделі; "
-            "Docx — автоматичну аналітичну записку та зведені таблиці; "
-            "PDF — презентацію з графіками для керівництва."
-        )
-        if st.button("Сформувати файли експорту",
-                     use_container_width=True, key="mio_export_build_v19", disabled=not mio_years):
-            with st.spinner("Формую файли експорту оцінки МіО..."):
-                _mio_export_files = {}
-                facts = [_mio_year_facts(strat_df, monitoring_df, y) for y in mio_years]
-                _goals_df = pd.DataFrame()
-
-                # ---------- Excel ----------
+def render_mio_export_block(visible_year, source_plan, source_requests, deputy_options,
+                            mio_data_mode, selected_deputies, active_mode):
+    with st.expander("📤 Конструктор експорту МіО"):
+        mode_key = "mio_export_modes"
+        all_selected = "Усі" in st.session_state.get(mode_key, ())
+        mode_options = ["Усі"] if all_selected else ["Усі", *MIO_MODES]
+        sheet_col, year_col = st.columns([3, 1])
+        with sheet_col:
+            selected = st.multiselect(
+                "Аркуші", mode_options, default=None if mode_key in st.session_state else [active_mode],
+                key=mode_key, on_change=_set_export_modes,
+                format_func=lambda mode: mode if mode == "Усі" else mode.partition(" ")[2],
+            )
+        with year_col:
+            year = st.selectbox("Рік", PLAN_YEARS, index=PLAN_YEARS.index(visible_year),
+                                key="mio_export_year")
+        deputies_col, source_col, format_col = st.columns([1.4, 1.2, 1.4])
+        with deputies_col:
+            deputies = st.multiselect("Заступники Міністра", deputy_options,
+                                       default=selected_deputies, key="mio_export_deputies",
+                                       placeholder="Усі заступники")
+        with source_col:
+            data_mode = st.selectbox("Джерело даних", operational.MODE_OPTIONS,
+                                     index=operational.MODE_OPTIONS.index(mio_data_mode),
+                                     key="mio_export_source")
+        with format_col:
+            formats = st.multiselect("Формат отримання даних", mio_export.FORMATS, default=["Excel"],
+                                     key="mio_export_formats")
+        modes = tuple(mode for mode in MIO_MODES if "Усі" in selected or mode in selected)
+        formats = tuple(fmt for fmt in mio_export.FORMATS if fmt in formats)
+        source_label = data_mode.partition(" ")[2]
+        deputies_label = ", ".join(deputies) or "Усі заступники"
+        context = f"{year} рік · {source_label} · {deputies_label}"
+        if modes and formats:
+            st.caption(f"{context} · Аркушів — {len(modes)} · {', '.join(formats)}")
+        selection = (year, modes, tuple(sorted(deputies)), data_mode, formats)
+        result_key = "mio_export_constructor_result"
+        saved = st.session_state.get(result_key)
+        if saved is not None and (
+            len(saved) != 5 or saved[0] != selection
+            or not saved[3].equals(source_plan) or not saved[4].equals(source_requests)
+        ):
+            st.session_state.pop(result_key, None)
+        if st.button("Сформувати файли", type="primary", disabled=not (modes and formats),
+                     key="mio_export_build"):
+            st.session_state.pop(result_key, None)
+            files, errors = {}, {}
+            with st.spinner("Формуємо файли…"):
                 try:
-                    sheets = {}
-                    for y in mio_years:
-                        try:
-                            sheets[f"М_заходи {y}"] = _annual_mio_measures(
-                                strat_df, monitoring_df, y)
-                        except Exception as exc:
-                            show_warning(
-                                f"Аркуш «М_заходи {y}» не сформовано.", exc,
-                                "Формування аркуша М_заходи для експорту МіО",
-                            )
-                        try:
-                            sheets[f"РВ Заходи {y}"] = _annual_rv_measures(
-                                strat_df, monitoring_df, y)
-                        except Exception as exc:
-                            show_warning(
-                                f"Аркуш «РВ Заходи {y}» не сформовано.", exc,
-                                "Формування аркуша РВ Заходи для експорту МіО",
-                            )
-                        try:
-                            sheets[f"РВ СЦ Завдання {y}"] = _annual_rv_goals(
-                                strat_df, monitoring_df, y)
-                        except Exception as exc:
-                            show_warning(
-                                f"Аркуш «РВ СЦ Завдання {y}» не сформовано.", exc,
-                                "Формування аркуша РВ СЦ Завдання для експорту МіО",
-                            )
-                    try:
-                        indicators = build_mio_goals_tasks_table(strat_df, monitoring_df)
-                        for y in mio_years:
-                            _gt_df = _annual_indicators(
-                                strat_df, monitoring_df, y, indicators=indicators,
-                            )
-                            if not _gt_df.empty:
-                                sheets[f"МіО СЦ-Завдання {y}"] = _indicator_year_columns(_gt_df, y)
-                    except Exception as exc:
-                        show_warning(
-                            "Аркуш «МіО СЦ-Завдання» не сформовано.", exc,
-                            "Формування аркуша МіО СЦ-Завдання",
-                        )
-                    try:
-                        _, _goals_df = _annual_integral(
-                            strat_df, monitoring_df, years=tuple(mio_years))
-                        if _goals_df is not None and not _goals_df.empty:
-                            sheets["Інт_Оцінка (цілі)"] = _goals_df
-                    except Exception as exc:
-                        show_warning(
-                            "Аркуші інтегральної оцінки не сформовано.", exc,
-                            "Формування інтегральної оцінки для експорту МіО",
-                        )
-                        _goals_df = pd.DataFrame()
-                    try:
-                        _fin_index = load_financing_data()
-                        for y in mio_years:
-                            _fin_df = _annual_financing(
-                                strat_df, monitoring_df, _fin_index, y)
-                            if _fin_df is not None and not _fin_df.empty:
-                                sheets[f"Фінансування {y}"] = _fin_df
-                    except Exception as exc:
-                        show_warning(
-                            "Аркуші фінансування не сформовано.", exc,
-                            "Формування фінансування для експорту МіО",
-                        )
-                    sheets = {k: v for k, v in sheets.items()
-                              if v is not None and not v.empty}
-                    if sheets:
-                        _mio_export_files["xlsx"] = write_styled_excel(
-                            sheets, freeze_first_col=1)
+                    plan, requests, _ = _mio_filter_source(source_plan, source_requests, deputies, data_mode)
+                    tables, report = _mio_export_tables(plan, requests, year, modes)
                 except Exception as exc:
-                    show_warning("Excel-файл МіО не сформовано.", exc, "Формування Excel-експорту МіО")
-
-                # ---------- Docx ----------
-                try:
-                    from docx import Document
-                    from docx.shared import Pt
-                    from docx.enum.text import WD_ALIGN_PARAGRAPH
-
-                    doc = Document()
-                    h = doc.add_heading(
-                        "Оцінка моніторингу та оцінювання (МіО) "
-                        "стратегічного плану", level=1)
-                    h.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                    meta = doc.add_paragraph(
-                        f"Сформовано автоматично {now_kyiv().strftime('%d.%m.%Y %H:%M')} · "
-                        f"Роки: {', '.join(str(y) for y in mio_years)} · "
-                        f"Джерело даних: {mio_data_mode}"
-                    )
-                    meta.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                    doc.add_heading("Аналітична записка", level=2)
-                    p = doc.add_paragraph(_mio_build_note_text(facts, mio_data_mode, selected_deputies))
-                    p.paragraph_format.first_line_indent = Pt(20)
-
-                    # ТЗ-правка (09.07.2026, п.6): аналітична записка — З
-                    # ГРАФІКАМИ. Вбудовуємо ті самі діаграми, що йдуть у PDF.
-                    try:
-                        from docx.shared import Inches as _Inches
-                        for _dx_title, _dx_fig in _mio_export_figures(facts, _goals_df):
-                            _png = fig_png_bytes(_dx_fig, scale=2,
-                                                 width=1000, height=520)
-                            if not _png:
-                                continue
-                            doc.add_heading(_dx_title, level=2)
-                            doc.add_picture(io.BytesIO(_png),
-                                            width=_Inches(6.4))
-                    except Exception as exc:
-                        show_warning(
-                            "Графіки не додано до Word-файлу МіО.", exc,
-                            "Додавання графіків до Word-експорту МіО",
-                        )
-
-                    for y in mio_years:
+                    show_warning("Не вдалося підготувати дані експорту.", exc, "Конструктор експорту МіО")
+                else:
+                    for fmt in formats:
                         try:
-                            rvg = _annual_rv_goals(strat_df, monitoring_df, y)
-                        except Exception:
-                            rvg = None
-                        if rvg is None or rvg.empty:
-                            continue
-                        doc.add_heading(
-                            f"Виконання за стратегічними цілями та "
-                            f"завданнями, {y} рік", level=2)
-                        cols = [str(c) for c in rvg.columns]
-                        t = doc.add_table(rows=1, cols=len(cols))
-                        t.style = "Light Grid Accent 1"
-                        for i, cname in enumerate(cols):
-                            cell = t.rows[0].cells[i]
-                            cell.text = cname
-                            for r in cell.paragraphs[0].runs:
-                                r.bold = True
-                        for _, rr in rvg.iterrows():
-                            row = t.add_row().cells
-                            for i, cname in enumerate(cols):
-                                row[i].text = raw_value(rr.get(cname, ""))
-                        for row in t.rows:
-                            for cell in row.cells:
-                                for par in cell.paragraphs:
-                                    for r in par.runs:
-                                        r.font.size = Pt(8)
-                    buf = io.BytesIO()
-                    doc.save(buf)
-                    _mio_export_files["docx"] = buf.getvalue()
-                except Exception as exc:
-                    show_warning("Word-файл МіО не сформовано.", exc, "Формування Word-експорту МіО")
-
-                # ---------- PDF ----------
-                try:
-                    figures = _mio_export_figures(facts, _goals_df)
-                    _lead = facts[0] if facts else {"score": None}
-                    _score = _lead.get("score")
-                    verdict_level = ("high" if (_score or 0) >= 75 else
-                                     "medium" if (_score or 0) >= 50 else "low")
-                    verdict_text = (
-                        f"Зведена оцінка виконання заходів за "
-                        f"{_lead.get('year', '')} рік: "
-                        + (f"{_score:.1f}%" if _score is not None else "н/д")
-                    )
-                    kpi_items = [
-                        ("Заходів у розрахунку",
-                         str(sum(f["total"] - f["excluded"] for f in facts))),
-                        ("Виконано", str(sum(f["done"] for f in facts))),
-                        ("Частково", str(sum(f["partial"] for f in facts))),
-                        ("Не виконано", str(sum(f["notdone"] for f in facts))),
-                    ]
-                    pdf_bytes = build_legacy_presentation_pdf(
-                        "Оцінка МіО стратегічного плану",
-                        f"Роки: {', '.join(str(y) for y in mio_years)} · {mio_data_mode}",
-                        kpi_items, verdict_text, verdict_level,
-                        [_mio_build_note_text(facts, mio_data_mode, selected_deputies)],
-                        figures,
-                    )
-                    if pdf_bytes:
-                        _mio_export_files["pdf"] = pdf_bytes
-                except Exception as exc:
-                    show_warning("PDF-файл МіО не сформовано.", exc, "Формування PDF-експорту МіО")
-
-                st.session_state["mio_export_files_v19"] = _mio_export_files
-
-        _files = st.session_state.get("mio_export_files_v19") or {}
-        if _files:
-            _stamp = now_kyiv().strftime("%Y-%m-%d")
-            dcol1, dcol2, dcol3 = st.columns(3)
-            if _files.get("xlsx"):
-                with dcol1:
-                    st.download_button(
-                        "⬇️ Excel (розрахунки)", data=_files["xlsx"],
-                        file_name=f"Оцінка_МіО_{_stamp}.xlsx",
-                        mime="application/vnd.openxmlformats-officedocument."
-                             "spreadsheetml.sheet",
-                        use_container_width=True, key="mio_dl_xlsx_v19",
-                        on_click="ignore",
-                    )
-            if _files.get("docx"):
-                with dcol2:
-                    st.download_button(
-                        "⬇️ Docx (записка)", data=_files["docx"],
-                        file_name=f"Оцінка_МіО_записка_{_stamp}.docx",
-                        mime="application/vnd.openxmlformats-officedocument."
-                             "wordprocessingml.document",
-                        use_container_width=True, key="mio_dl_docx_v19",
-                        on_click="ignore",
-                    )
-            if _files.get("pdf"):
-                with dcol3:
-                    st.download_button(
-                        "⬇️ PDF (презентація)", data=_files["pdf"],
-                        file_name=f"Оцінка_МіО_{_stamp}.pdf",
-                        mime="application/pdf",
-                        use_container_width=True, key="mio_dl_pdf_v19",
-                        on_click="ignore",
-                    )
-
+                            files[fmt] = mio_export.build_format(fmt, tables, year, context, infographics=report)
+                        except Exception as exc:
+                            log_cosmetic_error(f"Експорт МіО · {fmt}", exc)
+                            errors[fmt] = f"Не вдалося сформувати {fmt}."
+                    st.session_state[result_key] = (selection, files, errors, source_plan, source_requests)
+        ready = st.session_state.get(result_key)
+        if ready:
+            _, files, errors, _, _ = ready
+            for message in errors.values():
+                st.warning(message)
+            if files:
+                for col, (fmt, (data, filename, mime)) in zip(st.columns(len(files)), files.items()):
+                    with col:
+                        label = "CSV (ZIP)" if mime == "application/zip" else fmt
+                        st.download_button(f"⬇️ {label}", data=data,
+                                           file_name=filename, mime=mime,
+                                           width="stretch", on_click="ignore", key=f"mio_export_{fmt}_download")
 
 
 # The approved summaries can be updated here without touching layout or formulas.
@@ -3086,6 +2885,24 @@ def _render_calculation_header(mode):
     return year
 
 
+def _mio_filter_source(source_plan, source_requests, deputies, data_mode):
+    plan = plan_for_deputies(source_plan, deputies)
+    codes = plan["code"].map(raw_value)
+    requests = source_requests
+    if deputies and not requests.empty:
+        requests = requests.loc[requests["strat_code"].map(raw_value).isin(codes)]
+    auto = []
+    if data_mode == operational.MODE_OPERATIONAL and not requests.empty:
+        requests, auto = operational.apply_operational_mode(requests, operational.build_target_map(plan))
+    requests = append_confirmed_closeout_facts(requests, include_incomplete=False)
+    requests = exclude_locked_periods(filter_requests_for_user(
+        requests, current_user, ssp_columns=["department"], page_key="Оцінка МіО"
+    ))
+    if deputies and not requests.empty:
+        requests = requests.loc[requests["strat_code"].map(raw_value).isin(codes)]
+    return plan, requests, auto
+
+
 @st.fragment
 def render_mio_content():
     # Filtering and switching sections leave the page shell and sidebar intact.
@@ -3093,30 +2910,16 @@ def render_mio_content():
     mio_data_mode = _mio_applied["data_mode"]
     selected_deputies = _mio_applied["deputies"]
 
-    strat_df = load_strat_matrix()
-    monitoring_df = exclude_locked_periods(filter_requests_for_user(
+    source_plan = load_strat_matrix()
+    source_requests = exclude_locked_periods(filter_requests_for_user(
         load_monitoring_requests(), current_user, ssp_columns=["department"], page_key="Оцінка МіО"
     ))
-
     deputies_for_mio = deputy_options(
-        strat_df.loc[strat_df["object_type"].eq("measure"), "deputy_minister_raw"]
+        source_plan.loc[source_plan["object_type"].eq("measure"), "deputy_minister_raw"]
     )
-    strat_df = plan_for_deputies(strat_df, selected_deputies)
-    if selected_deputies and not monitoring_df.empty:
-        monitoring_df = monitoring_df[monitoring_df["strat_code"].map(raw_value).isin(strat_df["code"])]
-
-    mio_auto_list = []
-    if mio_data_mode == operational.MODE_OPERATIONAL and not monitoring_df.empty:
-        _mio_targets = operational.build_target_map(strat_df)
-        monitoring_df, mio_auto_list = operational.apply_operational_mode(monitoring_df, _mio_targets)
-
-    # Manual closeouts use the same source in MіO and Analytics.
-    monitoring_df = append_confirmed_closeout_facts(monitoring_df, include_incomplete=False)
-    monitoring_df = exclude_locked_periods(filter_requests_for_user(
-        monitoring_df, current_user, ssp_columns=["department"], page_key="Оцінка МіО"
-    ))
-    if selected_deputies and not monitoring_df.empty:
-        monitoring_df = monitoring_df[monitoring_df["strat_code"].map(raw_value).isin(strat_df["code"])]
+    strat_df, monitoring_df, mio_auto_list = _mio_filter_source(
+        source_plan, source_requests, selected_deputies, mio_data_mode
+    )
 
     st.session_state.setdefault("mio_data_source_mode_pending", mio_data_mode)
     st.session_state.setdefault("mio_deputies", [
@@ -3173,9 +2976,8 @@ def render_mio_content():
 
     if strat_df.empty:
         st.info("За обраними заступниками заходів не знайдено.")
-        return
-
-    if active_mode == MODE_INFOGR_SC:
+        visible_year = st.session_state.get("mio_calculation_year", PLAN_YEARS[0])
+    elif active_mode == MODE_INFOGR_SC:
         visible_year = render_mode_infogr_sc(strat_df, monitoring_df)
     elif active_mode == MODE_INFOGR_SCZZ:
         visible_year = render_mode_infogr_sczz(strat_df, monitoring_df)
@@ -3192,7 +2994,8 @@ def render_mio_content():
         render_modes[active_mode](strat_df, monitoring_df, visible_year)
 
     render_mio_export_block(
-        visible_year, strat_df, monitoring_df, mio_data_mode, selected_deputies,
+        visible_year, source_plan, source_requests, deputies_for_mio,
+        mio_data_mode, selected_deputies, active_mode,
     )
 
 

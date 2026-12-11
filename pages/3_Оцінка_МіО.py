@@ -2855,6 +2855,7 @@ def render_mio_content():
         }
         render_modes[active_mode](strat_df, monitoring_df, visible_year)
 
+    st.space(16)
     render_mio_export_block(
         visible_year, source_plan, source_requests, deputies_for_mio,
         mio_data_mode, selected_deputies, active_mode,

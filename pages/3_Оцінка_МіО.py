@@ -2733,9 +2733,9 @@ def _mio_export_tables(strat_df, monitoring_df, year, modes):
         elif mode == MODE_RV_GOALS:
             frame = hierarchy
         elif mode == MODE_MIO_GT:
-            frame = _indicator_year_columns(annual_indicators, year) if len(annual_indicators.columns) else annual_indicators
+            frame = annual_indicators
         elif mode == MODE_INTEGRAL:
-            frame = goals
+            frame = detail
         elif mode == MODE_FINANCING:
             frame = funding
         else:

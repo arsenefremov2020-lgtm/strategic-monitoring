@@ -43,17 +43,25 @@ def render_png_download(fig, filename: str, key: str,
                         label: str = "🖼 Завантажити графік (PNG)") -> None:
     """Кнопка завантаження PNG під графіком. Не ламає сторінку без kaleido."""
     import streamlit as st
-    png = fig_png_bytes(fig)
-    if png is None:
+    from importlib.util import find_spec
+
+    if find_spec("kaleido") is None:
         st.caption(
             "PNG-експорт недоступний: додайте пакет `kaleido` у requirements.txt "
             "та перезапустіть застосунок."
         )
         return
+
+    def build_png():
+        png = fig_png_bytes(fig)
+        if png is None:
+            raise RuntimeError("Не вдалося сформувати PNG.")
+        return png
+
     st.download_button(
-        label, data=png,
+        label, data=build_png,
         file_name=f"{filename}.png", mime="image/png",
-        key=key, use_container_width=False,
+        key=key, use_container_width=False, on_click="ignore",
     )
 
 
@@ -1363,6 +1371,8 @@ def write_styled_excel(
     *,
     freeze_first_col: int = 0,
     extra_sheets_no_style: dict | None = None,
+    charts: dict | None = None,
+    report_context: str = "",
 ) -> bytes:
     """
     Формує .xlsx з кількох аркушів із єдиним охайним оформленням.
@@ -1386,8 +1396,12 @@ def write_styled_excel(
 
     buffer = io.BytesIO()
 
-    with pd.ExcelWriter(buffer, engine="xlsxwriter") as writer:
+    with pd.ExcelWriter(buffer, engine="xlsxwriter", engine_kwargs={
+        "options": {"strings_to_formulas": False, "strings_to_urls": False}
+    } if report_context else {}) as writer:
         workbook = writer.book
+        if report_context:
+            workbook.set_properties({"title": "Оцінка МіО", "comments": report_context})
 
         header_fmt = workbook.add_format({
             "bold": True, "font_color": _HEADER_FG, "bg_color": _HEADER_BG,
@@ -1421,6 +1435,8 @@ def write_styled_excel(
 
             worksheet = workbook.add_worksheet(safe_name)
             writer.sheets[safe_name] = worksheet
+            if report_context:
+                worksheet.set_header("&L" + report_context[:245].replace("&", "&&"))
 
             if n_cols == 0:
                 worksheet.write(0, 0, "Немає даних для вивантаження", header_fmt)
@@ -1447,6 +1463,19 @@ def write_styled_excel(
 
             worksheet.freeze_panes(1, max(0, min(freeze_first_col, n_cols)))
             worksheet.autofilter(0, 0, n_rows, n_cols - 1)
+            if charts and n_rows and sheet_name in charts:
+                label, series = charts[sheet_name]
+                chart = workbook.add_chart({"type": "column"})
+                for column, color in zip(series, ("#356AA9", "#137F78")):
+                    chart.add_series({
+                        "name": [safe_name, 0, column],
+                        "categories": [safe_name, 1, label, n_rows, label],
+                        "values": [safe_name, 1, column, n_rows, column],
+                        "fill": {"color": color},
+                    })
+                chart.set_y_axis({"min": 0})
+                chart.set_legend({"position": "bottom"})
+                worksheet.insert_chart(1, n_cols + 1, chart, {"x_scale": 1.2})
 
         for sheet_name, df in (extra_sheets_no_style or {}).items():
             safe_name = str(sheet_name)[:31] or "Аркуш"

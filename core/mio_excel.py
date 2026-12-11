@@ -12,11 +12,11 @@ from openpyxl.cell.cell import MergedCell
 from openpyxl.chart.data_source import NumVal, StrVal
 from openpyxl.drawing.image import Image
 from openpyxl.formatting.rule import DataBarRule
-from openpyxl.styles import Alignment, Font
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.pagebreak import Break
 
-from core.exports import write_styled_excel
+from core.mio_export_tables import SYMBOLS, annual_table
 from core.mio_infographics import INFOGRAPHICS
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "mio_infographic_template.xlsx"
@@ -113,10 +113,22 @@ def _overview(sheet, report, context):
     bands = [_layout_band(sheet, row, row + 1) for row in range(23, 33, 2)]
     _clear_rows(sheet, 23)
     _caption(sheet, "C2", context, "O2")
+    for left, right, source in (("B4", "D4", "B4"), ("E4", "G4", "G4"), ("E6", "G6", "F6"),
+                                ("D8", "E8", "E8"), ("P6", "R6", "Q6"), ("B21", "F22", "B21")):
+        label, style = sheet[source].value, sheet[source]._style
+        sheet.merge_cells(f"{left}:{right}")
+        sheet[left]._style = style
+        sheet[left].value = label
+        sheet[left].alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    for image in sheet._images[:2]:
+        image.anchor.ext.cx = round(image.anchor.ext.cx * .85)
+        image.anchor.ext.cy = round(image.anchor.ext.cy * .85)
     for start, end, label in (("L8", "N8", "БЮДЖЕТНИХ\nПРОГРАМ"),
                                ("P8", "R8", "БЮДЖЕТНІ\nКОШТИ")):
         sheet.merge_cells(f"{start}:{end}")
-        _wrap(sheet, start, label).alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell = _wrap(sheet, start, label)
+        cell.font = Font(name="Arial", size=14, color="094B65", bold=True)
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
     sheet["S3"].alignment = Alignment(horizontal="center", vertical="center")
     sheet["T3"].alignment = Alignment(horizontal="center", vertical="center")
     available = [goal.integral for goal in report.goals if goal.integral is not None]
@@ -124,8 +136,8 @@ def _overview(sheet, report, context):
     for address, value in {
         "T3": report.year, "H4": len(report.goals), "H6": sum(len(goal.tasks) for goal in report.goals),
         "H8": sum(goal.outcomes.planned for goal in report.goals), "L6": report.budget_programs,
-        "Q6": ("—" if report.budget_plan_bln is None else
-               f"{report.budget_plan_bln * 1000:,.0f}".replace(",", " ") + " млн грн"),
+        "P6": ("—" if report.budget_plan_bln is None else
+               f"{report.budget_plan_bln:.3f}".replace(".", ",") + " млрд грн"),
         "U12": f"за {report.year} рік", "B21": f"{report.year} РІК", "U22": f"за {report.year} рік",
     }.items():
         _value(sheet, address, value)
@@ -133,12 +145,13 @@ def _overview(sheet, report, context):
         sheet[address].value = None
     for address in ("F15", "L15", "F16", "L16"):
         sheet[address].value = None
-    for start, end, title in (("C16", "F16", "ВИКОНАННЯ СТРАТПЛАНУ"),
-                              ("I16", "L16", "ВИКОНАННЯ БЮДЖЕТНИХ ПРОГРАМ")):
+    for start, end, title in (("C16", "F16", "ЗАГАЛЬНИЙ ПРОГРЕС\nВИКОНАННЯ СТРАТПЛАНУ"),
+                              ("I16", "L16", "ФІНАНСУВАННЯ\nВИКОНАННЯ БЮДЖЕТНИХ ПРОГРАМ")):
         sheet.merge_cells(f"{start}:{end}")
         label = _wrap(sheet, start, title)
         label.font = Font(name="Arial", size=14, bold=True, color="094B65")
         label.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    sheet.row_dimensions[16].height = 34
     for address in ("D17", "J17"):
         sheet[address].value = None
 
@@ -178,7 +191,7 @@ def _overview(sheet, report, context):
     _finish(sheet, row - 1, "U")
 
 
-def _gauge(sheet, address, value, *, size):
+def gauge_png(value):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
     from matplotlib.patches import Wedge
@@ -199,7 +212,11 @@ def _gauge(sheet, address, value, *, size):
     image = BytesIO()
     fig.savefig(image, format="png", transparent=True)
     image.seek(0)
-    gauge = Image(image)
+    return image
+
+
+def _gauge(sheet, address, value, *, size):
+    gauge = Image(gauge_png(value))
     gauge.width, gauge.height = size
     sheet.add_image(gauge, address)
 
@@ -227,11 +244,11 @@ def _task_cards(sheet, row, tasks, year, task_band, extra_band):
         _wrap(sheet, f"{name}{row + 1}", task.name)
         sheet.row_dimensions[row + 1].height = max(sheet.row_dimensions[row + 1].height or 16,
                                                    len(wrap(task.name, width=52)) * 13)
-        _wrap(sheet, f"{name}{row + 2}", "Прогрес за індикаторами")
+        _wrap(sheet, f"{name}{row + 2}", "Зведена оцінка виконання завдань по індикаторам")
         _value(sheet, f"{fact}{row + 2}", task.progress, percent=True)
         _bar(sheet, f"{fact}{row + 3}", task.progress, "4DA395")
         _wrap(sheet, f"{fact}{row + 4}", f"Факт\n{year} рік")
-        _wrap(sheet, f"{progress}{row + 4}", "Оцінка прогресу, %")
+        _wrap(sheet, f"{progress}{row + 4}", "% від плану на 2028 рік")
         _wrap(sheet, f"{target}{row + 4}", "План на 2028 рік")
         _indicators(sheet, row + 6, (name, fact, progress, target), task.indicators, wrap_width=24)
     return row + 10 + extra
@@ -251,7 +268,9 @@ def _task_results(sheet, row, task, year, band):
         ("Не виконано", outcome.not_done), ("Не настав час", outcome.not_yet),
     ), 7):
         sheet.merge_cells(f"F{row + offset}:I{row + offset}")
-        _value(sheet, f"F{row + offset}", f"{label} {count} з {outcome.planned}")
+        cell = _value(sheet, f"F{row + offset}", f"{label} {count} з {outcome.planned}")
+        cell.font = Font(name="Arial", size=12, color="094B65")
+        cell.alignment = Alignment(vertical="center")
     for offset, (label, count) in enumerate((
         ("≥90%", outcome.high), ("50–<90%", outcome.medium),
         ("<50%", outcome.low), ("Без оцінки", outcome.unscored),
@@ -277,6 +296,13 @@ def _detail(sheet, report, context):
         _caption(sheet, f"B{row + 1}", context, f"Q{row + 1}")
         _wrap(sheet, f"D{row + 3}", f"Стратегічна ціль {goal.code.rstrip('.')}")
         _wrap(sheet, f"I{row + 3}", goal.name)
+        sheet.merge_cells(f"D{row + 6}:E{row + 6}")
+        heading = sheet[f"Q{row + 6}"]
+        label, style = heading.value, heading._style
+        sheet.merge_cells(f"L{row + 6}:Q{row + 6}")
+        heading = sheet[f"L{row + 6}"]
+        heading.value, heading._style = label, style
+        heading.alignment = Alignment(horizontal="center", vertical="center")
         year_cell = _value(sheet, f"P{row + 3}", report.year)
         year_cell.font = Font(name="Arial", size=16, bold=True, color="094B65")
         year_cell.alignment = Alignment(horizontal="center", vertical="center")
@@ -287,7 +313,7 @@ def _detail(sheet, report, context):
         _value(sheet, f"L{row + 10}", goal.progress, percent=True)
         _bar(sheet, f"M{row + 8}", goal.execution, "356AA9")
         _bar(sheet, f"M{row + 11}", goal.progress, "4DA395")
-        _value(sheet, f"H{row + 12}", f"Факт за {report.year} рік")
+        _value(sheet, f"H{row + 12}", f"ФАКТ за {report.year} рік")
         _gauge(sheet, f"M{row + 13}", goal.integral, size=(216, 115))
         gauge_label = _wrap(sheet, f"P{row + 13}", "ІНТЕГРАЛЬНА\nОЦІНКА")
         gauge_label.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
@@ -318,43 +344,83 @@ def _layout_title(band):
     return [cell for cell in cells if cell[0] == 0], {0: 80}, [area for area in merges if area[1] == 0]
 
 
-def _append_tables(workbook, tables, context):
-    if not tables:
-        return
-    rendered = load_workbook(BytesIO(write_styled_excel(tables, freeze_first_col=1, report_context=context)))
-    for source in rendered:
-        target = workbook.create_sheet(source.title)
-        target.sheet_view.showGridLines = False
-        target.freeze_panes = source.freeze_panes
-        target.auto_filter.ref = source.auto_filter.ref
-        target.oddHeader.left = copy(source.oddHeader.left)
-        for key, dimension in source.column_dimensions.items():
-            target.column_dimensions[key] = copy(dimension)
-        for key, dimension in source.row_dimensions.items():
-            target.row_dimensions[key] = copy(dimension)
-        for row in source.iter_rows():
-            for cell in row:
-                result = target.cell(cell.row, cell.column, cell.value)
-                if cell.data_type == "f":
-                    result.data_type = "s"
-                result.font, result.fill, result.border, result.alignment = (
-                    copy(cell.font), copy(cell.fill), copy(cell.border), copy(cell.alignment)
-                )
-                result.number_format = cell.number_format
-        _finish(target, target.max_row, get_column_letter(target.max_column))
-        target.print_title_rows = "1:1"
+def _append_tables(workbook, tables, year, context):
+    from textwrap import wrap
+
+    edge = Side(style="hair", color="CEDDE2")
+    border = Border(left=edge, right=edge, top=edge, bottom=edge)
+    for name, frame in tables.items():
+        sheet = workbook.create_sheet(name.replace("/", " і "))
+        data = annual_table(name, frame, year)
+        sheet.sheet_view.showGridLines = False
+        if context:
+            sheet.oddHeader.left.text = context[:240].replace("&", "&&")
+        for index, column in enumerate(data.columns, 1):
+            sheet.column_dimensions[get_column_letter(index)].width = max(7, column.width / 6)
+        for depth in range(data.header_count):
+            sheet.row_dimensions[depth + 1].height = 26
+            for index in range(1, len(data.columns) + 1):
+                cell = sheet.cell(depth + 1, index)
+                cell.fill = PatternFill("solid", fgColor="0D4B62" if not depth else "DDECEF")
+                cell.border = border
+        for top, bottom, left, right, label in data.header_cells():
+            if top != bottom or left != right:
+                sheet.merge_cells(start_row=top + 1, end_row=bottom + 1,
+                                  start_column=left + 1, end_column=right + 1)
+            cell = sheet.cell(top + 1, left + 1, label)
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            cell.font = Font(name="Arial", size=10, bold=True, color="FFFFFF" if top == 0 else "0D4B62")
+            width = sum(max(7, col.width / 6) for col in data.columns[left:right + 1])
+            lines = sum(max(1, len(wrap(line, max(5, int(width) - 1)))) for line in label.strip().split("\n"))
+            available = sum(sheet.row_dimensions[r].height for r in range(top + 1, bottom + 2))
+            if lines * 14 > available:
+                sheet.row_dimensions[bottom + 1].height += lines * 14 - available
+        for ri, row in enumerate(data.rows, data.header_count + 1):
+            lines = 1
+            for ci, (value, column) in enumerate(zip(row, data.columns), 1):
+                if pd.isna(value):
+                    value = None
+                cell = sheet.cell(ri, ci, value)
+                if isinstance(value, str):
+                    cell.data_type = "s"
+                    width = max(6, int(column.width / 6) - 1)
+                    lines = max(lines, sum(max(1, len(wrap(line, width))) for line in value.split("\n")))
+                elif value is not None and column.unit in ("ratio", "percent"):
+                    cell.value = value if column.unit == "ratio" else value / 100
+                    cell.number_format = "0.0%"
+                color = SYMBOLS.get(value, "#183542").lstrip("#")
+                cell.font = Font(name="Arial", size=10, color=color)
+                cell.fill = PatternFill("solid", fgColor="F0F6F7" if ri % 2 == 0 else "FFFFFF")
+                cell.border = border
+                cell.alignment = Alignment(horizontal="left" if column.width >= 90 else "center",
+                                           vertical="top", wrap_text=True)
+            sheet.row_dimensions[ri].height = min(390, max(19, lines * 13 + 6))
+        if not data.rows:
+            cell = sheet.cell(data.header_count + 1, 1, EMPTY)
+            cell.font = Font(name="Arial", size=10, color="29496A")
+            sheet.merge_cells(start_row=cell.row, end_row=cell.row, start_column=1, end_column=len(data.columns))
+        sheet.freeze_panes = f"A{data.header_count + 1}"
+        sheet.print_title_rows = f"1:{data.header_count}"
+        _finish(sheet, sheet.max_row, get_column_letter(sheet.max_column))
 
 
-def build_infographic_workbook(tables, report, context):
-    workbook = load_workbook(TEMPLATE, rich_text=True)
-    for sheet, title, render in zip(tuple(workbook.worksheets), INFOGRAPHICS, (_overview, _detail)):
-        if title in tables:
-            sheet.title = title
-            render(sheet, report, context)
-        else:
-            workbook.remove(sheet)
-    _append_tables(workbook, {name.replace("/", " і "): frame
-                             for name, frame in tables.items() if name not in INFOGRAPHICS}, context)
+def build_infographic_workbook(tables, report, context, year):
+    if any(title in tables for title in INFOGRAPHICS):
+        if report is None:
+            raise ValueError("Infographic data is required for the selected sheets.")
+        workbook = load_workbook(TEMPLATE, rich_text=True)
+        for sheet, title, render in zip(tuple(workbook.worksheets), INFOGRAPHICS, (_overview, _detail)):
+            if title in tables:
+                sheet.title = title
+                render(sheet, report, context)
+            else:
+                workbook.remove(sheet)
+    else:
+        from openpyxl import Workbook
+
+        workbook = Workbook()
+        workbook.remove(workbook.active)
+    _append_tables(workbook, {name: frame for name, frame in tables.items() if name not in INFOGRAPHICS}, year, context)
     workbook.active = 0
     workbook.properties.title = "Оцінка стратегічних результатів"
     output = BytesIO()

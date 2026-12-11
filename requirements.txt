@@ -1,4 +1,6 @@
 streamlit==1.59.1
+# Streamlit 1.59 download middleware expects the Starlette 0.x response API.
+starlette==0.52.1
 pandas==2.2.3
 openpyxl==3.1.5
 plotly==6.5.2

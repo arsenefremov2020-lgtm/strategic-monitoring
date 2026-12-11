@@ -566,7 +566,9 @@ def test_apply_reset_page_flow_static_contract():
     assert '"goal", "task", "measure_code", "keyword", "year", "quarter", "data_source_mode"' in page
     assert '"Застосувати параметри"' in page and '"Скинути параметри"' in page
     assert 'type="primary"' in page and 'type="secondary"' in page
-    assert 'st.session_state[CARD_APPLIED_STATE_KEY] = new_applied' in page
+    assert 'st.session_state[CARD_APPLIED_STATE_KEY] = _card_filter_payload(' in page
+    assert 'on_click=apply_card_filters' in page
+    assert 'on_click=reset_card_filters' in page
     assert 'st.session_state[CARD_RESET_REQUEST_KEY] = True' in page
     marker = page.index("# APPLIED CONTENT START")
     lower = page[marker:]
